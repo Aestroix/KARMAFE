@@ -15,15 +15,14 @@
   pointer-events: auto;
   transform-origin: center center;
   will-change: transform;
-  transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 2s cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Docks to bottom-right with generous breathing room from both edges */
   &.docked {
     transform: translate(
-        calc(50vw - clamp(138px, 12vw, 184px)),
-        calc(50vh - clamp(136px, 16vh, 180px))
+        calc(45vw - clamp(68px, 6.2vw, 96px)),
+        calc(45vh - clamp(68px, 6.2vh, 96px))
       )
-      scale(0.28);
+      scale(0.9);
   }
 }
 
@@ -150,6 +149,7 @@ canvas {
 
 @media (max-width: 960px) {
   .orb-stage.docked {
-    transform: translate(calc(50vw - 104px), calc(50vh - 156px)) scale(0.23);
+    transform: translate(calc(45vw - clamp(52px, 6vw, 84px)), calc(45vh - clamp(52px, 6vh, 84px)))
+      scale(0.9);
   }
 }
