@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { OrbComponent } from './orb';
+import { OrbComponent } from './apporb';
 
 describe('OrbComponent', () => {
   let component: OrbComponent;

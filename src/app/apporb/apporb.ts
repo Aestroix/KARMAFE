@@ -12,15 +12,15 @@ import {
   ViewChild,
 } from '@angular/core';
 import * as THREE from 'three';
-import { DEFAULT_ORB_SECTORS, OrbSectorId, SectorNode } from '../models/orbmodel';
+import { DEFAULT_ORB_SECTORS, OrbSectorId, SectorNode } from './orbmodel';
 
 @Component({
-  selector: 'app-orb',
+  selector: 'apporb',
   standalone: true,
-  templateUrl: './orb.component.html',
-  styleUrl: './orb.component.scss',
+  templateUrl: './apporb.html',
+  styleUrl: './apporb.scss',
 })
-export class OrbComponent implements AfterViewInit, OnChanges, OnDestroy {
+export class AppOrbComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('orbCanvas', { static: true })
   private canvasRef!: ElementRef<HTMLCanvasElement>;
 
@@ -152,7 +152,6 @@ export class OrbComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
       const capMesh = new THREE.Mesh(capGeo, capMat);
       capMesh.position.y = 0.02;
-      capMesh.userData['sectorId'] = cfg.id;
 
       const rimGeo = new THREE.TorusGeometry(0.44, 0.016, 12, 40);
       rimGeo.rotateX(Math.PI / 2);
@@ -164,7 +163,6 @@ export class OrbComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
       const rimMesh = new THREE.Mesh(rimGeo, rimMat);
       rimMesh.position.y = 0.045;
-      rimMesh.userData['sectorId'] = cfg.id;
 
       sectorGroup.add(capMesh, rimMesh);
       this.orbRoot.add(sectorGroup);
