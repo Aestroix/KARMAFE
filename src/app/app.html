@@ -1,5 +1,8 @@
 <main class="karma-workspace">
-  <!-- Top HUD bar -->
+  <!-- Full-Viewport Interactive 3D Orb -->
+  <apporb [activeSector]="activeSector()" (sectorSelected)="setSector($event)" />
+
+  <!-- Floating Top HUD -->
   <header class="karma-hud glass-panel">
     <div class="brand-group">
       <span class="brand-mark">K.A.R.M.A.</span>
@@ -42,114 +45,115 @@
     </nav>
   </header>
 
-  <!-- Center Stage: 3D Multi-Sector Orb + Live Staging / Overlays -->
-  <section class="stage-grid">
-    <div class="orb-column">
-      <apporb [activeSector]="activeSector()" (sectorSelected)="setSector($event)" />
-      @if (agentPrompt()) {
-        <p class="agent-prompt glass-panel">{{ agentPrompt() }}</p>
+  <!-- Floating Glass Windows Hovering Over the Sphere -->
+  @if (activeSector() !== 'idle') {
+    <section class="floating-window-layer" aria-live="polite">
+      @if (activeSector() === 'logger') {
+        <aside class="floating-card staging-panel glass-panel" aria-label="Live trade staging feed">
+          <div class="panel-header">
+            <div class="header-left">
+              <h2>Staged Trade</h2>
+              <span class="status-tag">
+                {{ missingCount() === 0 ? 'Ready' : missingCount() + ' missing' }}
+              </span>
+            </div>
+            <button type="button" class="close-btn" (click)="setSector('idle')">Close</button>
+          </div>
+
+          <dl class="field-grid">
+            <div class="field-cell" [class.updated]="isUpdated('trade_date')">
+              <dt>Date</dt>
+              <dd>{{ draft().trade_date || '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('instrument')">
+              <dt>Instrument</dt>
+              <dd>{{ draft().instrument || '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('direction')">
+              <dt>Direction</dt>
+              <dd>{{ draft().direction || '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('entry_price')">
+              <dt>Entry</dt>
+              <dd>{{ draft().entry_price ?? '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('stoploss')">
+              <dt>Stoploss</dt>
+              <dd>{{ draft().stoploss ?? '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('exit_price')">
+              <dt>Exit</dt>
+              <dd>{{ draft().exit_price ?? '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('is_reentry')">
+              <dt>Re-entry</dt>
+              <dd>{{ draft().is_reentry === null ? '—' : draft().is_reentry ? 'Yes' : 'No' }}</dd>
+            </div>
+            @if (draft().is_reentry) {
+              <div class="field-cell" [class.updated]="isUpdated('reentry_price')">
+                <dt>Re-entry Price</dt>
+                <dd>{{ draft().reentry_price ?? '—' }}</dd>
+              </div>
+              <div class="field-cell" [class.updated]="isUpdated('reentry_stoploss')">
+                <dt>Re-entry SL</dt>
+                <dd>{{ draft().reentry_stoploss ?? '—' }}</dd>
+              </div>
+              <div class="field-cell" [class.updated]="isUpdated('reentry_exit')">
+                <dt>Re-entry Exit</dt>
+                <dd>{{ draft().reentry_exit ?? '—' }}</dd>
+              </div>
+            }
+            <div class="field-cell" [class.updated]="isUpdated('reached_1_to_2')">
+              <dt>1:2 Reached</dt>
+              <dd>
+                {{ draft().reached_1_to_2 === null ? '—' : draft().reached_1_to_2 ? 'Yes' : 'No' }}
+              </dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('effective_points')">
+              <dt>Points</dt>
+              <dd>{{ draft().effective_points ?? '—' }}</dd>
+            </div>
+            <div class="field-cell" [class.updated]="isUpdated('outcome')">
+              <dt>Outcome</dt>
+              <dd>{{ draft().outcome || '—' }}</dd>
+            </div>
+          </dl>
+
+          <div class="panel-actions">
+            <button
+              type="button"
+              class="confirm-btn"
+              [disabled]="missingCount() > 0"
+              (click)="confirmSave()"
+            >
+              Confirm &amp; Save
+            </button>
+          </div>
+        </aside>
       }
-    </div>
 
-    <!-- Live Guided Logging & Staging Feed -->
-    @if (activeSector() === 'logger') {
-      <aside class="staging-panel glass-panel" aria-label="Live trade staging feed">
-        <div class="panel-header">
-          <h2>Staged Trade</h2>
-          <span class="status-tag">
-            {{ missingCount() === 0 ? 'Ready' : missingCount() + ' missing' }}
-          </span>
-        </div>
+      @if (activeSector() === 'fetcher' || activeSector() === 'analytics') {
+        <aside class="floating-card overlay-panel glass-panel">
+          <div class="panel-header">
+            <h2>{{ activeSector() === 'fetcher' ? 'Record Inspector' : 'Analytics Canvas' }}</h2>
+            <button type="button" class="close-btn" (click)="setSector('idle')">Close</button>
+          </div>
+          <p class="panel-note">
+            @if (activeSector() === 'fetcher') {
+              Fetched GER40 and US30 trade records and inline edits appear here.
+            } @else {
+              Equity curve, win rate, expectancy, and re-entry breakdown render here.
+            }
+          </p>
+        </aside>
+      }
+    </section>
+  }
 
-        <dl class="field-grid">
-          <div class="field-cell" [class.updated]="isUpdated('trade_date')">
-            <dt>Date</dt>
-            <dd>{{ draft().trade_date || '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('instrument')">
-            <dt>Instrument</dt>
-            <dd>{{ draft().instrument || '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('direction')">
-            <dt>Direction</dt>
-            <dd>{{ draft().direction || '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('entry_price')">
-            <dt>Entry</dt>
-            <dd>{{ draft().entry_price ?? '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('stoploss')">
-            <dt>Stoploss</dt>
-            <dd>{{ draft().stoploss ?? '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('exit_price')">
-            <dt>Exit</dt>
-            <dd>{{ draft().exit_price ?? '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('is_reentry')">
-            <dt>Re-entry</dt>
-            <dd>{{ draft().is_reentry === null ? '—' : draft().is_reentry ? 'Yes' : 'No' }}</dd>
-          </div>
-          @if (draft().is_reentry) {
-            <div class="field-cell" [class.updated]="isUpdated('reentry_price')">
-              <dt>Re-entry Price</dt>
-              <dd>{{ draft().reentry_price ?? '—' }}</dd>
-            </div>
-            <div class="field-cell" [class.updated]="isUpdated('reentry_stoploss')">
-              <dt>Re-entry SL</dt>
-              <dd>{{ draft().reentry_stoploss ?? '—' }}</dd>
-            </div>
-            <div class="field-cell" [class.updated]="isUpdated('reentry_exit')">
-              <dt>Re-entry Exit</dt>
-              <dd>{{ draft().reentry_exit ?? '—' }}</dd>
-            </div>
-          }
-          <div class="field-cell" [class.updated]="isUpdated('reached_1_to_2')">
-            <dt>1:2 Reached</dt>
-            <dd>
-              {{ draft().reached_1_to_2 === null ? '—' : draft().reached_1_to_2 ? 'Yes' : 'No' }}
-            </dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('effective_points')">
-            <dt>Points</dt>
-            <dd>{{ draft().effective_points ?? '—' }}</dd>
-          </div>
-          <div class="field-cell" [class.updated]="isUpdated('outcome')">
-            <dt>Outcome</dt>
-            <dd>{{ draft().outcome || '—' }}</dd>
-          </div>
-        </dl>
-
-        <div class="panel-actions">
-          <button
-            type="button"
-            class="confirm-btn"
-            [disabled]="missingCount() > 0"
-            (click)="confirmSave()"
-          >
-            Confirm &amp; Save
-          </button>
-        </div>
-      </aside>
-    }
-
-    <!-- Record Inspector & Analytics Overlay Slot -->
-    @if (activeSector() === 'fetcher' || activeSector() === 'analytics') {
-      <aside class="overlay-panel glass-panel">
-        <div class="panel-header">
-          <h2>{{ activeSector() === 'fetcher' ? 'Record Inspector' : 'Analytics Canvas' }}</h2>
-          <button type="button" class="close-btn" (click)="setSector('idle')">Close</button>
-        </div>
-        <p class="panel-note">
-          @if (activeSector() === 'fetcher') {
-            Fetched GER40 and US30 trade records and inline edits appear here.
-          } @else {
-            Equity curve, win rate, expectancy, and re-entry breakdown render here.
-          }
-        </p>
-      </aside>
-    }
-  </section>
+  <!-- Floating Agent Prompt Pill -->
+  @if (agentPrompt()) {
+    <p class="agent-prompt glass-panel">{{ agentPrompt() }}</p>
+  }
 
   <!-- Bottom Floating Command Input -->
   <form class="command-bar glass-panel" (ngSubmit)="submitCommand()">

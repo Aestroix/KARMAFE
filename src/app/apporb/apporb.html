@@ -1,6 +1,28 @@
-<div class="orb-stage">
-  <canvas #orbCanvas></canvas>
-  <div class="orb-readout">
-    <span class="orb-sector-pill">{{ activeSector.toUpperCase() }}</span>
+<div class="orb-stage" [class.docked]="isDocked">
+  <div class="orb-ambient-halo" [attr.data-sector]="activeSector"></div>
+
+  <canvas
+    #orbCanvas
+    (pointermove)="onPointerMove($event)"
+    (pointerleave)="onPointerLeave()"
+    (click)="onCanvasClick($event)"
+  ></canvas>
+
+  <!-- Floating liquid-glass territory pills (visible in full centered view) -->
+  <div class="orb-label-layer" [class.hidden]="isDocked">
+    @for (sec of sectorLayouts; track sec.id) {
+      <button
+        #sectorLabel
+        type="button"
+        class="sector-tag"
+        [class.active]="sec.id === activeSector"
+        [style.--sector-accent]="sec.cssAccent"
+        (click)="selectSectorFromLabel(sec.id)"
+      >
+        <span class="tag-dot"></span>
+        <span class="tag-name">{{ sec.label }}</span>
+        <span class="tag-share">{{ sec.sharePercent }}%</span>
+      </button>
+    }
   </div>
 </div>
