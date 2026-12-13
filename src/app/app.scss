@@ -250,3 +250,133 @@
     color: rgba(236, 242, 255, 0.42);
   }
 }
+
+.karma-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #040407;
+  --mood-primary: rgba(56, 189, 248, 0.14);
+  --mood-secondary: rgba(167, 139, 250, 0.11);
+  --mood-tertiary: rgba(52, 211, 153, 0.08);
+
+  &[data-sector='logger'] {
+    --mood-primary: rgba(56, 189, 248, 0.2);
+    --mood-secondary: rgba(59, 130, 246, 0.12);
+    --mood-tertiary: rgba(167, 139, 250, 0.08);
+  }
+
+  &[data-sector='fetcher'] {
+    --mood-primary: rgba(167, 139, 250, 0.2);
+    --mood-secondary: rgba(56, 189, 248, 0.11);
+    --mood-tertiary: rgba(232, 121, 249, 0.08);
+  }
+
+  &[data-sector='analytics'] {
+    --mood-primary: rgba(52, 211, 153, 0.19);
+    --mood-secondary: rgba(56, 189, 248, 0.12);
+    --mood-tertiary: rgba(16, 185, 129, 0.08);
+  }
+}
+
+/* Soft multi-stop radial pools — animated via GPU transform only (no heavy filter blur) */
+.aurora-field {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform;
+  transition: background 0.8s ease;
+}
+
+.aurora-primary {
+  top: -18%;
+  left: -10%;
+  width: 72vmax;
+  height: 72vmax;
+  background: radial-gradient(
+    circle at center,
+    var(--mood-primary) 0%,
+    rgba(56, 189, 248, 0.03) 42%,
+    transparent 70%
+  );
+  animation: driftPrimary 24s ease-in-out infinite alternate;
+}
+
+.aurora-secondary {
+  right: -16%;
+  bottom: -22%;
+  width: 68vmax;
+  height: 68vmax;
+  background: radial-gradient(
+    circle at center,
+    var(--mood-secondary) 0%,
+    rgba(167, 139, 250, 0.025) 45%,
+    transparent 72%
+  );
+  animation: driftSecondary 29s ease-in-out infinite alternate;
+}
+
+.aurora-tertiary {
+  top: 28%;
+  left: 34%;
+  width: 54vmax;
+  height: 54vmax;
+  background: radial-gradient(circle at center, var(--mood-tertiary) 0%, transparent 68%);
+  animation: driftTertiary 21s ease-in-out infinite alternate;
+}
+
+/* Ultra-subtle analytical coordinate grid faded radially toward the edges */
+.precision-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(
+    ellipse 62% 58% at 50% 50%,
+    rgba(0, 0, 0, 0.9) 0%,
+    rgba(0, 0, 0, 0.25) 55%,
+    transparent 85%
+  );
+  -webkit-mask-image: radial-gradient(
+    ellipse 62% 58% at 50% 50%,
+    rgba(0, 0, 0, 0.9) 0%,
+    rgba(0, 0, 0, 0.25) 55%,
+    transparent 85%
+  );
+}
+
+.vignette-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, transparent 45%, rgba(2, 3, 6, 0.72) 100%);
+}
+
+@keyframes driftPrimary {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(12vw, 9vh, 0) scale(1.12);
+  }
+}
+
+@keyframes driftSecondary {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-11vw, -10vh, 0) scale(0.95);
+  }
+}
+
+@keyframes driftTertiary {
+  0% {
+    transform: translate3d(-6vw, 4vh, 0) scale(0.96);
+  }
+  100% {
+    transform: translate3d(8vw, -6vh, 0) scale(1.1);
+  }
+}

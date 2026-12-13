@@ -17,9 +17,13 @@
   will-change: transform;
   transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Shrinks and docks cleanly into the bottom-right corner when a window opens */
+  /* Docks to bottom-right with generous breathing room from both edges */
   &.docked {
-    transform: translate(calc(50vw - 118px), calc(50vh - 118px)) scale(0.27);
+    transform: translate(
+        calc(50vw - clamp(138px, 12vw, 184px)),
+        calc(50vh - clamp(136px, 16vh, 180px))
+      )
+      scale(0.28);
   }
 }
 
@@ -27,17 +31,17 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  width: min(68vmin, 620px);
-  height: min(68vmin, 620px);
+  width: min(54vmin, 500px);
+  height: min(54vmin, 500px);
   transform: translate(-50%, -50%);
   border-radius: 50%;
   pointer-events: none;
-  filter: blur(74px);
-  opacity: 0.32;
+  filter: blur(70px);
+  opacity: 0.44;
   background: radial-gradient(
     circle,
-    rgba(56, 189, 248, 0.28) 0%,
-    rgba(167, 139, 250, 0.14) 45%,
+    rgba(0, 220, 255, 0.38) 0%,
+    rgba(184, 92, 255, 0.16) 45%,
     transparent 72%
   );
   transition:
@@ -47,8 +51,8 @@
   &[data-sector='fetcher'] {
     background: radial-gradient(
       circle,
-      rgba(167, 139, 250, 0.34) 0%,
-      rgba(56, 189, 248, 0.14) 45%,
+      rgba(184, 92, 255, 0.42) 0%,
+      rgba(0, 220, 255, 0.16) 45%,
       transparent 72%
     );
   }
@@ -56,8 +60,8 @@
   &[data-sector='analytics'] {
     background: radial-gradient(
       circle,
-      rgba(52, 211, 153, 0.32) 0%,
-      rgba(56, 189, 248, 0.12) 45%,
+      rgba(0, 245, 155, 0.38) 0%,
+      rgba(0, 220, 255, 0.14) 45%,
       transparent 72%
     );
   }
@@ -65,8 +69,8 @@
   &[data-sector='idle'] {
     background: radial-gradient(
       circle,
-      rgba(56, 189, 248, 0.16) 0%,
-      rgba(167, 139, 250, 0.12) 40%,
+      rgba(255, 168, 52, 0.3) 0%,
+      rgba(184, 92, 255, 0.16) 42%,
       transparent 72%
     );
   }
@@ -133,11 +137,6 @@ canvas {
     font-weight: 600;
   }
 
-  .tag-share {
-    font-variant-numeric: tabular-nums;
-    color: rgba(245, 247, 255, 0.55);
-  }
-
   &.active,
   &:hover {
     border-color: color-mix(in srgb, var(--sector-accent, #38bdf8) 55%, transparent);
@@ -151,6 +150,6 @@ canvas {
 
 @media (max-width: 960px) {
   .orb-stage.docked {
-    transform: translate(calc(50vw - 74px), calc(50vh - 134px)) scale(0.2);
+    transform: translate(calc(50vw - 104px), calc(50vh - 156px)) scale(0.23);
   }
 }

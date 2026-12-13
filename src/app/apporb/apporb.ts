@@ -37,15 +37,15 @@ const PARTICLE_VERTEX_SHADER = `
   void main() {
     vec3 n = normalize(position);
 
-    // Gentle 3D liquid warp so the 4 zones intertwine organically
+    // Living 3D liquid current that makes the 4 zones intertwine organically
     vec3 swirl = vec3(
-      sin(n.y * 3.5 + uTime * 0.42) * cos(n.z * 3.0 - uTime * 0.28),
-      sin(n.z * 3.5 - uTime * 0.34) * cos(n.x * 3.0 + uTime * 0.38),
-      sin(n.x * 3.5 + uTime * 0.36) * cos(n.y * 3.0 - uTime * 0.31)
+      sin(n.y * 3.6 + uTime * 0.48) * cos(n.z * 3.1 - uTime * 0.34),
+      sin(n.z * 3.6 - uTime * 0.39) * cos(n.x * 3.1 + uTime * 0.44),
+      sin(n.x * 3.6 + uTime * 0.41) * cos(n.y * 3.1 - uTime * 0.36)
     );
-    vec3 warpedN = normalize(n + swirl * 0.15);
+    vec3 warpedN = normalize(n + swirl * 0.17);
 
-    // Preserve dynamic non-equal areas via uBiases while mixing via softmax
+    // Compute per-zone scores preserving dynamic non-equal areas via uBiases
     float scores[4];
     float maxScore = -10.0;
     for (int i = 0; i < 4; i++) {
@@ -55,8 +55,8 @@ const PARTICLE_VERTEX_SHADER = `
       }
     }
 
-    // Smooth gradient transmission across zone borders (zero discrete seams)
-    float sharpness = 4.35;
+    // Smooth gradient mixing with less mid-zone muddying
+    float sharpness = 5.8;
     float weights[4];
     float weightSum = 0.0;
     for (int i = 0; i < 4; i++) {
@@ -72,11 +72,26 @@ const PARTICLE_VERTEX_SHADER = `
       blendedExtrude += uExtrudes[i] * w;
     }
 
-    // Soft organic wave + smooth active-zone swell
-    float wave =
-      sin(uTime * 1.35 + aPhase + dot(n, vec3(2.1, 1.7, 2.4))) *
-      (0.022 + blendedExtrude * 0.02);
+    // Travelling pole-to-pole breathing pulse (~6.2s cycle)
+    float pulseSweep = 1.45 - fract(uTime * 0.16) * 2.9;
+    float pulseBand = exp(-pow((n.y - pulseSweep) * 4.2, 2.0));
+
+    // Subtle tangential drift so individual dots feel fluid rather than pinned
+    vec3 refAxis = abs(n.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 surfTanA = normalize(cross(n, refAxis));
+    vec3 surfTanB = cross(n, surfTanA);
+    vec3 microSwim =
+      (surfTanA * sin(uTime * 0.85 + aPhase) +
+        surfTanB * cos(uTime * 0.72 + aPhase * 1.3)) *
+      0.014;
+
+    // Multi-frequency organic breathing + active-zone swell
+    float breath =
+      sin(uTime * 1.35 + aPhase + dot(n, vec3(2.2, 1.8, 2.5))) *
+      (0.022 + blendedExtrude * 0.022);
+    float globalLung = sin(uTime * 0.9) * 0.018;
     float extrudeDist = blendedExtrude * 0.15;
+    float pulseLift = pulseBand * 0.036;
 
     // Interactive magnetic hover ripple
     float hoverDot = dot(n, uHoverDir);
@@ -92,42 +107,52 @@ const PARTICLE_VERTEX_SHADER = `
       hoverMask * (1.0 - smoothstep(0.95, 1.0, hoverDot) * 0.45) * 0.15;
 
     vec3 displaced =
-      n * (uRadius + wave + extrudeDist + hoverLift) +
+      n * (uRadius + globalLung + breath + extrudeDist + pulseLift + hoverLift) +
+      microSwim +
       tangentDir * hoverPart;
 
     vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
     gl_Position = projectionMatrix * mvPosition;
 
-    // Hollow liquid-glass depth falloff + Fresnel rim highlight (no dark core)
+    // Hollow liquid-glass depth + Fresnel rim + subtle bioluminescent twinkle
     vec3 viewNormal = normalize(normalMatrix * n);
     float frontFactor = smoothstep(-0.5, 0.85, viewNormal.z);
-    float fresnelRim = pow(1.0 - abs(viewNormal.z), 2.15);
+    float fresnelRim = pow(1.0 - abs(viewNormal.z), 2.1);
+    float twinkle = 0.82 + 0.18 * sin(uTime * 2.6 + aPhase * 3.1);
 
-    vec3 glassColor = mix(
-      vec3(0.06, 0.09, 0.16),
-      blendedColor,
-      0.72 + blendedExtrude * 0.24
-    );
-    vec3 finalCol = glassColor + blendedColor * fresnelRim * 0.55;
+    // Boost chroma so additive dots radiate rich color instead of muting into navy/white
+    float luma = dot(blendedColor, vec3(0.299, 0.587, 0.114));
+    vec3 vividColor = clamp(mix(vec3(luma), blendedColor, 1.35), 0.0, 1.0);
+
+    vec3 baseCol = vividColor * (0.96 + blendedExtrude * 0.34);
+    vec3 finalCol =
+      baseCol +
+      vividColor * (fresnelRim * 0.72 + pulseBand * 0.42);
     finalCol = mix(
       finalCol,
-      vec3(0.95, 0.99, 1.0),
-      hoverMask * 0.78 + fresnelRim * 0.14
+      vec3(0.96, 0.99, 1.0),
+      hoverMask * 0.68 + fresnelRim * 0.06 + pulseBand * 0.1
     );
 
     vColor = finalCol;
     vAlpha =
-      0.09 +
-      frontFactor * 0.56 +
-      fresnelRim * 0.34 +
-      blendedExtrude * 0.2 +
-      hoverMask * 0.34;
+      twinkle *
+      (0.11 +
+        frontFactor * 0.58 +
+        fresnelRim * 0.32 +
+        pulseBand * 0.24 +
+        blendedExtrude * 0.22 +
+        hoverMask * 0.34);
 
     gl_PointSize =
       aSize *
-      (2.75 + fresnelRim * 0.95 + blendedExtrude * 0.9 + hoverMask * 2.1) *
+      (2.9 +
+        fresnelRim * 0.95 +
+        pulseBand * 0.8 +
+        blendedExtrude * 0.95 +
+        hoverMask * 2.15) *
       uPixelRatio *
-      (5.0 / max(1.2, -mvPosition.z));
+      (5.4 / max(1.2, -mvPosition.z));
   }
 `;
 
@@ -141,6 +166,96 @@ const PARTICLE_FRAGMENT_SHADER = `
 
     float glow = pow(1.0 - dist * 2.0, 1.85);
     gl_FragColor = vec4(vColor, vAlpha * glow);
+  }
+`;
+
+/* Translucent additive inner liquid-energy glow (replaces opaque dark core) */
+const INNER_CORE_VERTEX_SHADER = `
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+  varying vec3 vLocalPos;
+
+  void main() {
+    vLocalPos = normalize(position);
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormalView = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const INNER_CORE_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform vec3 uActiveColor;
+
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+  varying vec3 vLocalPos;
+
+  void main() {
+    float ndotv = clamp(abs(dot(normalize(vNormalView), normalize(vViewDir))), 0.0, 1.0);
+    float rim = pow(1.0 - ndotv, 1.85);
+
+    // Subtle internal caustic ribbons moving inside the hollow glass shell
+    float caustic =
+      sin(vLocalPos.x * 5.0 + uTime * 0.85) *
+      cos(vLocalPos.y * 5.0 - uTime * 0.7) *
+      sin(vLocalPos.z * 4.5 + uTime * 0.6);
+    float ribbon = smoothstep(-0.2, 0.85, caustic);
+    float breath = 0.8 + 0.2 * sin(uTime * 1.15);
+
+    vec3 col = mix(uActiveColor * 0.95, vec3(0.92, 0.97, 1.0), rim * 0.22);
+    float alpha = (rim * 0.3 + ribbon * 0.12) * breath;
+
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+/* Sparse drifting ambient motes floating in the surrounding obsidian space */
+const MOTES_VERTEX_SHADER = `
+  attribute float aPhase;
+  attribute float aSpeed;
+  attribute float aSize;
+
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform float uDockedFade;
+
+  varying float vAlpha;
+
+  void main() {
+    float angle = uTime * aSpeed;
+    float c = cos(angle);
+    float s = sin(angle);
+
+    vec3 p = position;
+    // Slow orbital drift around Y + gentle vertical float
+    vec3 drifted = vec3(
+      p.x * c - p.z * s,
+      p.y + sin(uTime * 0.45 + aPhase) * 0.14,
+      p.x * s + p.z * c
+    );
+
+    vec4 mvPos = modelViewMatrix * vec4(drifted, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+
+    float twinkle = 0.45 + 0.55 * sin(uTime * 1.4 + aPhase * 2.0);
+    vAlpha = twinkle * 0.34 * uDockedFade;
+
+    gl_PointSize = aSize * uPixelRatio * (5.2 / max(1.5, -mvPos.z));
+  }
+`;
+
+const MOTES_FRAGMENT_SHADER = `
+  uniform vec3 uActiveColor;
+  varying float vAlpha;
+
+  void main() {
+    float d = length(gl_PointCoord - vec2(0.5));
+    if (d > 0.5) discard;
+    float soft = pow(1.0 - d * 2.0, 2.2);
+    vec3 col = mix(vec3(0.75, 0.86, 1.0), uActiveColor, 0.45);
+    gl_FragColor = vec4(col, vAlpha * soft);
   }
 `;
 
@@ -169,6 +284,8 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private orbRoot = new THREE.Group();
   private hitSphereMesh!: THREE.Mesh;
   private particleMaterial!: THREE.ShaderMaterial;
+  private innerCoreMaterial!: THREE.ShaderMaterial;
+  private motesMaterial!: THREE.ShaderMaterial;
 
   private targetQuaternion = new THREE.Quaternion();
   private swayQuaternion = new THREE.Quaternion();
@@ -177,6 +294,9 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private projectedVec = new THREE.Vector3();
   private swayEuler = new THREE.Euler();
 
+  private activeColorCurrent = new THREE.Color(0x38bdf8);
+  private activeColorTarget = new THREE.Color(0x38bdf8);
+
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private targetHoverDir = new THREE.Vector3(0, 0, 1);
@@ -184,13 +304,21 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private targetHoverStrength = 0;
   private currentHoverStrength = 0;
 
+  // Full-viewport subtle parallax state
+  private parallaxTarget = new THREE.Vector2(0, 0);
+  private parallaxCurrent = new THREE.Vector2(0, 0);
+  private dockedFadeCurrent = 1;
+  private baseCameraZActual = 5.4;
+
   private clock = new THREE.Clock();
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
-  private readonly sphereRadius = 1.44;
-  private readonly baseCameraZ = 4.9;
+
+  private readonly sphereRadius = 1.18;
+  private readonly baseCameraZ = 5.4;
   private readonly particleCount = 10000;
+  private readonly ambientMoteCount = 240;
 
   get isDocked(): boolean {
     return this.activeSector !== 'idle';
@@ -203,16 +331,26 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     for (const sec of this.sectorLayouts) {
       sec.currentExtrude = sec.id === this.activeSector ? 1 : 0;
     }
+    const active = this.sectorLayouts.find((s) => s.id === this.activeSector);
+    if (active) {
+      this.activeColorCurrent.setHex(active.colorHex);
+      this.activeColorTarget.setHex(active.colorHex);
+    }
   }
 
   ngAfterViewInit(): void {
     this.initScene();
     this.createHitSphere();
+    this.createInnerAuroraCore();
     this.createParticleSphere();
+    this.createAmbientMotes();
     this.alignToSector(this.activeSector, true);
     this.observeResize();
 
     this.ngZone.runOutsideAngular(() => {
+      window.addEventListener('pointermove', this.onWindowPointerMove, {
+        passive: true,
+      });
       this.animate();
     });
   }
@@ -230,6 +368,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
     }
+    window.removeEventListener('pointermove', this.onWindowPointerMove);
     this.resizeObserver?.disconnect();
 
     this.scene?.traverse((obj) => {
@@ -281,7 +420,6 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     const hitDir = this.raycastLocalDirection(event.clientX, event.clientY);
     if (!hitDir) return;
 
-    // Clicking the docked mini-orb smoothly expands it back to center (idle)
     if (this.isDocked) {
       this.sectorSelected.emit('idle');
       return;
@@ -292,6 +430,12 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
       this.sectorSelected.emit(hitSector.id);
     }
   }
+
+  private onWindowPointerMove = (event: PointerEvent): void => {
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    this.parallaxTarget.set((event.clientX / w - 0.5) * 2, -(event.clientY / h - 0.5) * 2);
+  };
 
   private raycastLocalDirection(clientX: number, clientY: number): THREE.Vector3 | null {
     const canvas = this.canvasRef.nativeElement;
@@ -346,16 +490,32 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private updateCameraFraming(width: number, height: number): void {
     const aspect = width / height;
     this.camera.aspect = aspect;
-    this.camera.position.set(0, 0, aspect < 1 ? this.baseCameraZ / aspect : this.baseCameraZ);
+    this.baseCameraZActual = aspect < 1 ? this.baseCameraZ / aspect : this.baseCameraZ;
+    this.camera.position.set(0, 0, this.baseCameraZActual);
     this.camera.updateProjectionMatrix();
   }
 
   private createHitSphere(): void {
-    // Invisible sphere solely for lightweight hover/click raycasting (no dark center core)
     const hitGeo = new THREE.SphereGeometry(this.sphereRadius + 0.08, 24, 24);
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     this.hitSphereMesh = new THREE.Mesh(hitGeo, hitMat);
     this.orbRoot.add(this.hitSphereMesh);
+  }
+
+  private createInnerAuroraCore(): void {
+    const coreGeo = new THREE.SphereGeometry(this.sphereRadius * 0.74, 36, 36);
+    this.innerCoreMaterial = new THREE.ShaderMaterial({
+      vertexShader: INNER_CORE_VERTEX_SHADER,
+      fragmentShader: INNER_CORE_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uActiveColor: { value: this.activeColorCurrent.clone() },
+      },
+    });
+    this.orbRoot.add(new THREE.Mesh(coreGeo, this.innerCoreMaterial));
   }
 
   private createParticleSphere(): void {
@@ -418,15 +578,66 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.orbRoot.add(new THREE.Points(geometry, this.particleMaterial));
   }
 
+  private createAmbientMotes(): void {
+    const positions = new Float32Array(this.ambientMoteCount * 3);
+    const phases = new Float32Array(this.ambientMoteCount);
+    const speeds = new Float32Array(this.ambientMoteCount);
+    const sizes = new Float32Array(this.ambientMoteCount);
+
+    for (let i = 0; i < this.ambientMoteCount; i++) {
+      const u = Math.random();
+      const v = Math.random();
+      const theta = 2 * Math.PI * u;
+      const phi = Math.acos(2 * v - 1);
+      const radius = 1.75 + Math.random() * 2.35;
+
+      const idx = i * 3;
+      positions[idx] = Math.sin(phi) * Math.cos(theta) * radius;
+      positions[idx + 1] = Math.cos(phi) * radius * 0.72;
+      positions[idx + 2] = Math.sin(phi) * Math.sin(theta) * radius;
+
+      phases[i] = Math.random() * Math.PI * 2;
+      speeds[i] = (0.015 + Math.random() * 0.03) * (Math.random() > 0.5 ? 1 : -1);
+      sizes[i] = 1.6 + Math.random() * 2.1;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geometry.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+
+    this.motesMaterial = new THREE.ShaderMaterial({
+      vertexShader: MOTES_VERTEX_SHADER,
+      fragmentShader: MOTES_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: pixelRatio },
+        uDockedFade: { value: 1 },
+        uActiveColor: { value: this.activeColorCurrent.clone() },
+      },
+    });
+
+    // Added to scene (not orbRoot) so motes drift calmly independent of orb slerp
+    this.scene.add(new THREE.Points(geometry, this.motesMaterial));
+  }
+
   private alignToSector(sectorId: OrbSectorId, instant: boolean): void {
     const target = this.sectorLayouts.find((s) => s.id === sectorId) ?? this.sectorLayouts[0];
     if (!target) return;
 
     const front = new THREE.Vector3(0, 0, 1);
     this.targetQuaternion.setFromUnitVectors(target.centroid, front);
+    this.activeColorTarget.setHex(target.colorHex);
 
     if (instant) {
       this.orbRoot.quaternion.copy(this.targetQuaternion);
+      this.activeColorCurrent.copy(this.activeColorTarget);
     }
   }
 
@@ -446,6 +657,9 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
 
       if (this.particleMaterial) {
         this.particleMaterial.uniforms['uPixelRatio'].value = pixelRatio;
+      }
+      if (this.motesMaterial) {
+        this.motesMaterial.uniforms['uPixelRatio'].value = pixelRatio;
       }
     });
 
@@ -490,11 +704,20 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.rafId = requestAnimationFrame(this.animate);
     const elapsed = this.clock.getElapsedTime();
 
-    const swayScale = 1 - this.currentHoverStrength * 0.75;
+    // Smooth camera parallax across the whole viewport
+    this.parallaxCurrent.lerp(this.parallaxTarget, 0.05);
+    const parallaxScale = this.isDocked ? 0.04 : 0.18;
+    this.camera.position.x = this.parallaxCurrent.x * parallaxScale;
+    this.camera.position.y = this.parallaxCurrent.y * parallaxScale;
+    this.camera.position.z = this.baseCameraZActual;
+    this.camera.lookAt(0, 0, 0);
+
+    // Living micro-sway that steadies when hovering the orb
+    const swayScale = 1 - this.currentHoverStrength * 0.72;
     this.swayEuler.set(
-      Math.sin(elapsed * 0.45) * 0.05 * swayScale,
-      Math.cos(elapsed * 0.38) * 0.07 * swayScale,
-      0,
+      Math.sin(elapsed * 0.45) * 0.055 * swayScale,
+      Math.cos(elapsed * 0.38) * 0.075 * swayScale,
+      Math.sin(elapsed * 0.25) * 0.02 * swayScale,
     );
     this.swayQuaternion.setFromEuler(this.swayEuler);
     this.combinedQuaternion.copy(this.swayQuaternion).multiply(this.targetQuaternion);
@@ -514,9 +737,25 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
       this.smoothHoverDir.lerp(this.targetHoverDir, 0.22).normalize();
     }
 
+    // Smooth active color + docked ambient-mote fade
+    this.activeColorCurrent.lerp(this.activeColorTarget, 0.06);
+    const desiredMoteFade = this.isDocked ? 0.08 : 1.0;
+    this.dockedFadeCurrent += (desiredMoteFade - this.dockedFadeCurrent) * 0.08;
+
     this.particleMaterial.uniforms['uTime'].value = elapsed;
     this.particleMaterial.uniforms['uHoverStrength'].value = this.currentHoverStrength;
     (this.particleMaterial.uniforms['uHoverDir'].value as THREE.Vector3).copy(this.smoothHoverDir);
+
+    this.innerCoreMaterial.uniforms['uTime'].value = elapsed;
+    (this.innerCoreMaterial.uniforms['uActiveColor'].value as THREE.Color).copy(
+      this.activeColorCurrent,
+    );
+
+    this.motesMaterial.uniforms['uTime'].value = elapsed;
+    this.motesMaterial.uniforms['uDockedFade'].value = this.dockedFadeCurrent;
+    (this.motesMaterial.uniforms['uActiveColor'].value as THREE.Color).copy(
+      this.activeColorCurrent,
+    );
 
     this.renderer.render(this.scene, this.camera);
     this.updateProjectedLabels();

@@ -1,4 +1,13 @@
 <main class="karma-workspace">
+  <!-- Living Atmospheric Backdrop (refracts through liquid-glass panels) -->
+  <div class="karma-backdrop" [attr.data-sector]="activeSector()" aria-hidden="true">
+    <div class="aurora-field aurora-primary"></div>
+    <div class="aurora-field aurora-secondary"></div>
+    <div class="aurora-field aurora-tertiary"></div>
+    <div class="precision-grid"></div>
+    <div class="vignette-veil"></div>
+  </div>
+
   <!-- Full-Viewport Interactive 3D Orb -->
   <apporb [activeSector]="activeSector()" (sectorSelected)="setSector($event)" />
 

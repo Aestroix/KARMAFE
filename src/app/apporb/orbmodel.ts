@@ -23,10 +23,10 @@ export interface SectorLayout {
 }
 
 export const SECTOR_METADATA: SectorMeta[] = [
-  { id: 'logger', label: 'LOG', colorHex: 0x38bdf8, cssAccent: '#38bdf8' },
-  { id: 'fetcher', label: 'FETCH', colorHex: 0xa78bfa, cssAccent: '#a78bfa' },
-  { id: 'analytics', label: 'STATS', colorHex: 0x34d399, cssAccent: '#34d399' },
-  { id: 'idle', label: 'IDLE', colorHex: 0x94a3b8, cssAccent: '#94a3b8' },
+  { id: 'logger', label: 'LOG', colorHex: 0x00dcff, cssAccent: '#00dcff' },
+  { id: 'fetcher', label: 'FETCH', colorHex: 0xb85cff, cssAccent: '#b85cff' },
+  { id: 'analytics', label: 'STATS', colorHex: 0x00f59b, cssAccent: '#00f59b' },
+  { id: 'idle', label: 'IDLE', colorHex: 0xffa834, cssAccent: '#ffa834' },
 ];
 
 const MIN_SECTOR_SHARE = 0.17;
