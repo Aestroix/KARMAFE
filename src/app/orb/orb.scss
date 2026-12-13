@@ -1,0 +1,35 @@
+.orb-stage {
+  position: relative;
+  width: min(420px, 82vw);
+  aspect-ratio: 1 / 1;
+  display: grid;
+  place-items: center;
+}
+
+canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+.orb-readout {
+  position: absolute;
+  bottom: 10px;
+  pointer-events: none;
+}
+
+.orb-sector-pill {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: rgba(245, 247, 255, 0.78);
+  background: rgba(18, 20, 28, 0.55);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
