@@ -24,6 +24,8 @@ import {
 } from '../models/trade.model';
 import { VoiceService } from './voice.service';
 
+const MAX_SL_POINTS = 200;
+
 const WORD_DIGITS: Record<string, string> = {
   zero: '0',
   oh: '0',
@@ -44,15 +46,27 @@ const FIELD_ALIASES: Array<{ field: TradeFieldName; pattern: RegExp }> = [
   { field: 'reentry_price', pattern: /\b(re[\s-]?entry\s*(price|entry))\b/i },
   { field: 'is_reentry', pattern: /\b(re[\s-]?entry)\b/i },
   { field: 'trade_date', pattern: /\b(date|day)\b/i },
-  { field: 'instrument', pattern: /\b(instrument|index|symbol|germany|ger\s*40|us\s*30)\b/i },
+  {
+    field: 'instrument',
+    pattern: /\b(instrument|index|symbol|germany|america|ger\s*40|us\s*30)\b/i,
+  },
   { field: 'direction', pattern: /\b(direction|side|long|short)\b/i },
   { field: 'entry_price', pattern: /\b(entry(\s*price)?)\b/i },
   { field: 'stoploss', pattern: /\b(stop\s*loss|sl)\b/i },
   { field: 'exit_price', pattern: /\b(exit(\s*price)?)\b/i },
-  { field: 'reached_1_to_2', pattern: /\b(1\s*(to|:)\s*2|one\s*to\s*two|target)\b/i },
-  { field: 'effective_points', pattern: /\b(effective\s*points|points|pts)\b/i },
+  {
+    field: 'reached_1_to_2',
+    pattern: /\b(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two|target)\b/i,
+  },
+  { field: 'effective_points', pattern: /\b(effective\s*(points|price)|points|pts)\b/i },
   { field: 'outcome', pattern: /\b(outcome|result|win|loss|breakeven)\b/i },
 ];
+
+const SL_HIT_PATTERN =
+  /\b(s\.?\s*l\.?|stop\s*loss|stop)\s*(got\s*|was\s*)?(hit|triggered|out|taken|touched|struck)\b|\b(hit|triggered)\s*(my\s*|the\s*)?(s\.?\s*l\.?|stop\s*loss)\b/i;
+
+const MIDFLOW_EDIT_INTENT_PATTERN =
+  /\b(change|edit|fix|update|correct|modify|wrong|replace|re[\s-]?enter)\b/i;
 
 /** Natural phrases that return K.A.R.M.A. to idle from any active workspace */
 const EXIT_TO_IDLE_PATTERN =
@@ -60,7 +74,7 @@ const EXIT_TO_IDLE_PATTERN =
 
 /** Exponential backoff windows (ms): 4-7m -> 14-18m -> 30-40m -> Dormant */
 const CHECK_IN_BACKOFF_RANGES_MS: ReadonlyArray<[number, number]> = [
-  [10_000, 12_000],
+  [4 * 60_000, 7 * 60_000],
   [14 * 60_000, 18 * 60_000],
   [30 * 60_000, 40 * 60_000],
 ];
@@ -76,6 +90,13 @@ const CHECK_IN_LINES = [
 
 const LOCAL_TRADES_STORAGE_KEY = 'karma_local_trades';
 
+interface PendingSlCheck {
+  scope: 'primary' | 'reentry';
+  entry: number;
+  stoploss: number;
+  distance: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class AgentStateService implements OnDestroy {
   // Core orb & workspace state
@@ -89,6 +110,7 @@ export class AgentStateService implements OnDestroy {
   readonly lastUpdatedFields = signal<TradeFieldName[]>([]);
   readonly isReviewing = signal(false);
   readonly isInterruptCorrection = signal(false);
+  readonly pendingSlCheck = signal<PendingSlCheck | null>(null);
 
   // Overlays, live prompts & single-task history
   readonly agentPrompt = signal('');
@@ -146,9 +168,12 @@ export class AgentStateService implements OnDestroy {
   });
 
   readonly missingCount = computed(() => this.missingFields().length);
-  readonly readyToCommit = computed(() => this.missingCount() === 0);
+  readonly readyToCommit = computed(
+    () => this.missingCount() === 0 && this.pendingSlCheck() === null,
+  );
 
   private previousDraftSnapshot: DraftTrade | null = null;
+  private effectivePointsFromSlHit = false;
   private lastPromptSpoken = '';
   private logSeq = 0;
   private checkInLineIdx = 0;
@@ -179,14 +204,12 @@ export class AgentStateService implements OnDestroy {
     this.clearCheckInTimers();
   }
 
-  /** One-click Soft Wake-Up unlock for mic, spoken responses, and idle check-in ladder */
   wakeAndListen(): void {
     this.voice.unlock();
     this.agentPrompt.set('Listening — say "log" to start a trade entry.');
     this.resetIdleCheckInLadder();
   }
 
-  /** Manual or voice sector switch */
   setSector(sector: OrbSectorId): void {
     this.dismissCheckIn();
     this.agentBubble.set(null);
@@ -202,6 +225,7 @@ export class AgentStateService implements OnDestroy {
     this.activeField.set(null);
     this.isReviewing.set(false);
     this.isInterruptCorrection.set(false);
+    this.pendingSlCheck.set(null);
     this.isThinking.set(false);
 
     if (sector === 'idle') {
@@ -216,7 +240,6 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  /** Starts a fresh guided trade-logging run, docking the orb and prompting Step 1 */
   startGuidedLogger(): void {
     this.dismissCheckIn();
     this.clearCheckInTimers();
@@ -226,16 +249,13 @@ export class AgentStateService implements OnDestroy {
     void this.promptNextMissingField();
   }
 
-  /**
-   * Surgical Space interrupt: stops speech immediately, keeps the full staged draft intact,
-   * snapshots for undo, and opens the mic directly for a single-field fix.
-   */
   interruptWithSpace(): void {
     this.dismissCheckIn();
 
     if (this.activeSector() === 'logger') {
       this.previousDraftSnapshot = { ...this.draft() };
       this.isThinking.set(false);
+      this.pendingSlCheck.set(null);
       this.isInterruptCorrection.set(true);
       this.voice.stopAll(true);
 
@@ -258,12 +278,12 @@ export class AgentStateService implements OnDestroy {
     this.stopCurrentAction();
   }
 
-  /** Hard stop from Stop pill or Esc */
   stopCurrentAction(): void {
     this.dismissCheckIn();
     this.isThinking.set(false);
     this.isSubmitting.set(false);
     this.isInterruptCorrection.set(false);
+    this.pendingSlCheck.set(null);
     this.voice.stopAll(this.voice.unlocked());
 
     if (this.activeSector() === 'logger') {
@@ -273,11 +293,11 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  /**
-   * Saves the completed draft locally in localStorage until Step 6 wires
-   * Flask POST /api/trades -> Neon PostgreSQL.
-   */
   async confirmSave(): Promise<void> {
+    if (this.pendingSlCheck()) {
+      await this.speakAndLog("That's a big stop loss, are you sure about that?");
+      return;
+    }
     if (!this.readyToCommit() || this.isSubmitting()) {
       await this.promptNextMissingField();
       return;
@@ -408,15 +428,12 @@ export class AgentStateService implements OnDestroy {
 
     const line = customLine ?? CHECK_IN_LINES[this.checkInLineIdx++ % CHECK_IN_LINES.length];
 
-    // Beat 1 & 2: fade in whisper pill + speak softly
     this.checkInMessage.set(line);
     this.checkInVisible.set(true);
     await this.voice.speak(line);
 
-    // If user already started another sector while speaking, stop here
     if (!this.checkInVisible() || this.activeSector() !== 'idle') return;
 
-    // Beat 3: calm hold (~9s) listening for a direct reply; Beat 4: soft dissolve & backoff
     if (this.checkInHoldTimer) clearTimeout(this.checkInHoldTimer);
     this.checkInHoldTimer = setTimeout(() => {
       this.checkInVisible.set(false);
@@ -441,7 +458,6 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // Tab became visible again
     const awayMs = this.tabHiddenAt ? Date.now() - this.tabHiddenAt : 0;
     this.tabHiddenAt = null;
 
@@ -507,7 +523,6 @@ export class AgentStateService implements OnDestroy {
     const clean = transcript.trim();
     if (!clean) return;
 
-    // Any user speech dismisses an active idle check-in and resets backoff
     const wasCheckInActive = this.checkInVisible();
     this.dismissCheckIn();
 
@@ -522,13 +537,13 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // 2. Natural exit / return-to-idle from ANY active workspace (logger, fetcher, analytics)
+    // 2. Natural exit / return-to-idle from ANY active workspace
     if (this.activeSector() !== 'idle' && EXIT_TO_IDLE_PATTERN.test(clean)) {
       await this.returnToIdleByVoice();
       return;
     }
 
-    // 3. Idle home screen — listen for trigger keywords ("log", "fetch", "analytics")
+    // 3. Idle home screen — wait for trigger keywords
     if (this.activeSector() === 'idle') {
       if (/\b(log(\s+trade|\s+entry)?|new\s+(trade|entry))\b/i.test(clean)) {
         this.startGuidedLogger();
@@ -578,6 +593,7 @@ export class AgentStateService implements OnDestroy {
       this.draft.set({ ...this.previousDraftSnapshot });
       this.previousDraftSnapshot = null;
       this.isInterruptCorrection.set(false);
+      this.pendingSlCheck.set(null);
       this.pushLog('step', 'Reverted last change');
       await this.speakAndLog('Reverted.');
       await this.resumeLoggerFlow();
@@ -590,6 +606,12 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
+    // Pending >200-point SL confirmation prompt
+    if (this.pendingSlCheck()) {
+      await this.handleSlValidationResponse(transcript);
+      return;
+    }
+
     // Review phase OR Space surgical-correction mode
     if (this.isReviewing() || this.isInterruptCorrection()) {
       const decision = await this.evaluateReviewOrCorrection(transcript);
@@ -597,21 +619,352 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
+    // Allow changing any previously entered field (e.g. "change entry price") amidst other fields
+    const currentField = this.activeField();
+    if (MIDFLOW_EDIT_INTENT_PATTERN.test(transcript)) {
+      const targetField = this.detectNamedField(transcript);
+      if (targetField) {
+        await this.handleMidflowFieldChange(targetField, transcript);
+        return;
+      }
+    }
+
     // Standard step-by-step field capture
-    const field = this.activeField();
-    if (!field) {
+    if (!currentField) {
       await this.promptNextMissingField();
+      return;
+    }
+
+    await this.captureFieldValue(currentField, transcript);
+  }
+
+  /**
+   * Handles responses to "That's a big stop loss, are you sure about that?"
+   * - "No" -> clears entry + stoploss and asks to re-enter both
+   * - "Change entry price [to X]" -> updates/focuses just entry price and re-validates
+   * - "Yes" -> confirms and proceeds
+   */
+  private async handleSlValidationResponse(transcript: string): Promise<void> {
+    const pending = this.pendingSlCheck();
+    if (!pending) return;
+
+    const entryKey: TradeFieldName = pending.scope === 'primary' ? 'entry_price' : 'reentry_price';
+    const slKey: TradeFieldName = pending.scope === 'primary' ? 'stoploss' : 'reentry_stoploss';
+
+    // Option 1: User specifically asks to fix entry (or SL) directly
+    const namedField = this.detectNamedField(transcript);
+    if (namedField === entryKey || namedField === slKey) {
+      this.pendingSlCheck.set(null);
+      await this.handleMidflowFieldChange(namedField, transcript);
+      return;
+    }
+
+    // Option 2: User says "No" -> wipe both entry and SL and re-prompt from entry
+    const yn = this.parseBoolean(transcript);
+    if (yn === false || /\b(re[\s-]?enter|wrong|mistake|change\s+both)\b/i.test(transcript)) {
+      this.pendingSlCheck.set(null);
+      this.draft.update((curr) => {
+        const next: DraftTrade = {
+          ...curr,
+          [entryKey]: null,
+          [slKey]: null,
+        };
+        if (pending.scope === 'primary' && this.effectivePointsFromSlHit) {
+          next.exit_price = null;
+          next.effective_points = null;
+          this.effectivePointsFromSlHit = false;
+        }
+        return next;
+      });
+      this.activeField.set(entryKey);
+      this.pushLog(
+        'step',
+        `Cleared ${entryKey} & ${slKey} (${pending.distance} pts > ${MAX_SL_POINTS})`,
+      );
+      const entryPrompt = this.getStepConfig(entryKey)?.prompt ?? 'Entry price?';
+      await this.speakAndLog(`Okay, let's re-enter entry and stop loss. ${entryPrompt}`);
+      return;
+    }
+
+    // Option 3: User confirms "Yes"
+    if (yn === true || /\b(sure|confirm|keep\s+it|proceed)\b/i.test(transcript)) {
+      this.pendingSlCheck.set(null);
+      this.pushLog('step', `Confirmed ${pending.distance} pts stop loss`);
+      await this.resumeLoggerFlow();
+      return;
+    }
+
+    await this.speakAndLog('Say no to re-enter entry and stop loss, or say change entry price.');
+  }
+
+  private async handleMidflowFieldChange(field: TradeFieldName, transcript: string): Promise<void> {
+    // Check if the user also supplied the replacement value in the same sentence
+    if (field === 'exit_price' && SL_HIT_PATTERN.test(transcript)) {
+      await this.applyExitSlHit();
       return;
     }
 
     const parsed = await this.parseFieldValue(field, transcript);
     if (parsed.valid) {
-      this.patchSingleField(field, parsed.value);
-      await this.resumeLoggerFlow();
-    } else {
-      const step = this.getStepConfig(field);
-      await this.speakAndLog(`Didn't catch that. ${step?.prompt ?? 'Try again?'}`);
+      const blocked = await this.commitFieldWithValidation(field, parsed.value);
+      if (!blocked) {
+        const step = this.getStepConfig(field);
+        await this.speakAndLog(
+          `${step?.label ?? field} updated to ${this.formatValue(parsed.value)}.`,
+        );
+        await this.resumeLoggerFlow();
+      }
+      return;
     }
+
+    // User only named the field ("change entry price") -> focus it and ask for new value
+    this.isReviewing.set(false);
+    this.activeField.set(field);
+    const step = this.getStepConfig(field);
+    await this.speakAndLog(`New ${step?.label.toLowerCase() ?? field}?`);
+  }
+
+  private async captureFieldValue(field: TradeFieldName, transcript: string): Promise<void> {
+    // Special rule: "SL hit" on exit_price sets exit_price = stoploss & calculates effective_points
+    if (field === 'exit_price' && SL_HIT_PATTERN.test(transcript)) {
+      await this.applyExitSlHit();
+      return;
+    }
+
+    // Convenience: "SL hit" on reentry_exit fills reentry_exit = reentry_stoploss (does NOT alter effective_points)
+    if (field === 'reentry_exit' && SL_HIT_PATTERN.test(transcript)) {
+      const reSl = this.draft().reentry_stoploss;
+      if (reSl === null) {
+        await this.speakAndLog('Re-entry stop loss is not set yet. Re-entry exit?');
+        return;
+      }
+      this.patchSingleField('reentry_exit', reSl);
+      await this.resumeLoggerFlow();
+      return;
+    }
+
+    const parsed = await this.parseFieldValue(field, transcript);
+    if (!parsed.valid) {
+      const step = this.getStepConfig(field);
+      await this.speakAndLog(
+        parsed.errorMessage ?? `Didn't catch that. ${step?.prompt ?? 'Try again?'}`,
+      );
+      return;
+    }
+
+    const blockedByValidation = await this.commitFieldWithValidation(field, parsed.value);
+    if (!blockedByValidation) {
+      await this.resumeLoggerFlow();
+    }
+  }
+
+  /**
+   * Sets exit_price = stoploss and calculates effective_points ONLY when SL is hit.
+   */
+  private async applyExitSlHit(): Promise<void> {
+    const d = this.draft();
+    if (d.entry_price === null || d.stoploss === null) {
+      await this.speakAndLog('Entry or stop loss is missing. What was the exit price?');
+      return;
+    }
+
+    const effectivePts = this.computeSlHitEffectivePoints(d.direction, d.entry_price, d.stoploss);
+
+    this.draft.update((curr) => ({
+      ...curr,
+      exit_price: d.stoploss,
+      effective_points: effectivePts,
+    }));
+    this.effectivePointsFromSlHit = true;
+    this.flashUpdatedFields(['exit_price', 'effective_points']);
+    this.pushLog('step', `SL hit → Exit: ${d.stoploss}, Effective points: ${effectivePts}`);
+
+    await this.resumeLoggerFlow();
+  }
+
+  /**
+   * Patches a single field and runs core validations:
+   * - Stop loss cannot equal entry price (0 pts)
+   * - Stop loss > 200 points pauses and asks "That's a big stop loss, are you sure about that?"
+   * - Returns true if flow should pause for user validation response.
+   */
+  private getDirectionalSlError(
+    direction: TradeDirection | null,
+    entry: number,
+    sl: number,
+    isReentry = false,
+  ): string | null {
+    const entryLabel = isReentry ? 're-entry price' : 'entry price';
+    const slLabel = isReentry ? 'Re-entry stop loss' : 'Stop loss';
+
+    if (sl === entry) {
+      return `${slLabel} cannot equal ${entryLabel}.`;
+    }
+    if (direction === 'LONG' && sl > entry) {
+      return `For a long trade, ${slLabel.toLowerCase()} must be below ${entryLabel} ${entry}.`;
+    }
+    if (direction === 'SHORT' && sl < entry) {
+      return `For a short trade, ${slLabel.toLowerCase()} must be above ${entryLabel} ${entry}.`;
+    }
+    return null;
+  }
+
+  /**
+   * Patches a single field and runs core validations:
+   * - LONG: SL must be strictly below Entry; SHORT: SL must be strictly above Entry
+   * - Stop loss > 200 points pauses and asks "That's a big stop loss, are you sure about that?"
+   * - Returns true if flow should pause for user validation response.
+   */
+  private async commitFieldWithValidation(
+    field: TradeFieldName,
+    value: DraftTrade[TradeFieldName],
+  ): Promise<boolean> {
+    const d = this.draft();
+
+    // 1. Directional SL validation when entering stop loss directly
+    if (field === 'stoploss' && typeof value === 'number' && d.entry_price !== null) {
+      const err = this.getDirectionalSlError(d.direction, d.entry_price, value, false);
+      if (err) {
+        this.activeField.set('stoploss');
+        await this.speakAndLog(`${err} Stop loss?`);
+        return true;
+      }
+    }
+
+    if (field === 'reentry_stoploss' && typeof value === 'number' && d.reentry_price !== null) {
+      const err = this.getDirectionalSlError(d.direction, d.reentry_price, value, true);
+      if (err) {
+        this.activeField.set('reentry_stoploss');
+        await this.speakAndLog(`${err} Re-entry stop loss?`);
+        return true;
+      }
+    }
+
+    // Clear prior SL-hit auto-calc if exit_price or effective_points is manually replaced
+    if (field === 'exit_price') {
+      this.effectivePointsFromSlHit = false;
+      this.draft.update((curr) => ({ ...curr, effective_points: null }));
+    }
+    if (field === 'effective_points') {
+      this.effectivePointsFromSlHit = false;
+    }
+
+    this.patchSingleField(field, value);
+    const updated = this.draft();
+
+    // 2. If entry_price or direction was edited later and invalidated an existing SL,
+    //    keep the new entry/direction and prompt for a fresh SL instead of deadlocking
+    if (
+      (field === 'entry_price' || field === 'direction') &&
+      updated.entry_price !== null &&
+      updated.stoploss !== null
+    ) {
+      const err = this.getDirectionalSlError(
+        updated.direction,
+        updated.entry_price,
+        updated.stoploss,
+        false,
+      );
+      if (err) {
+        this.draft.update((curr) => ({
+          ...curr,
+          stoploss: null,
+          ...(this.effectivePointsFromSlHit ? { exit_price: null, effective_points: null } : {}),
+        }));
+        this.effectivePointsFromSlHit = false;
+        this.activeField.set('stoploss');
+        this.pushLog('step', `Cleared invalid SL (${err})`);
+        await this.speakAndLog(`${err} New stop loss?`);
+        return true;
+      }
+    }
+
+    if (
+      (field === 'reentry_price' || field === 'direction') &&
+      updated.reentry_price !== null &&
+      updated.reentry_stoploss !== null
+    ) {
+      const err = this.getDirectionalSlError(
+        updated.direction,
+        updated.reentry_price,
+        updated.reentry_stoploss,
+        true,
+      );
+      if (err) {
+        this.draft.update((curr) => ({ ...curr, reentry_stoploss: null }));
+        this.activeField.set('reentry_stoploss');
+        this.pushLog('step', `Cleared invalid re-entry SL (${err})`);
+        await this.speakAndLog(`${err} New re-entry stop loss?`);
+        return true;
+      }
+    }
+
+    // Keep SL-hit effective points in sync if entry, SL, or direction was edited cleanly
+    if (
+      this.effectivePointsFromSlHit &&
+      (field === 'entry_price' || field === 'stoploss' || field === 'direction') &&
+      updated.entry_price !== null &&
+      updated.stoploss !== null
+    ) {
+      const recalc = this.computeSlHitEffectivePoints(
+        updated.direction,
+        updated.entry_price,
+        updated.stoploss,
+      );
+      this.draft.update((curr) => ({
+        ...curr,
+        exit_price: updated.stoploss,
+        effective_points: recalc,
+      }));
+    }
+
+    // 3. 200-point SL guardrail (primary)
+    if (
+      (field === 'stoploss' || field === 'entry_price') &&
+      updated.entry_price !== null &&
+      updated.stoploss !== null
+    ) {
+      const distance = Math.round(Math.abs(updated.stoploss - updated.entry_price) * 100) / 100;
+      if (distance > MAX_SL_POINTS) {
+        this.pendingSlCheck.set({
+          scope: 'primary',
+          entry: updated.entry_price,
+          stoploss: updated.stoploss,
+          distance,
+        });
+        this.activeField.set('stoploss');
+        this.pushLog('step', `Warning: SL distance is ${distance} pts (> ${MAX_SL_POINTS})`);
+        await this.speakAndLog("That's a big stop loss, are you sure about that?");
+        return true;
+      }
+    }
+
+    // 4. 200-point SL guardrail (re-entry)
+    if (
+      (field === 'reentry_stoploss' || field === 'reentry_price') &&
+      updated.reentry_price !== null &&
+      updated.reentry_stoploss !== null
+    ) {
+      const distance =
+        Math.round(Math.abs(updated.reentry_stoploss - updated.reentry_price) * 100) / 100;
+      if (distance > MAX_SL_POINTS) {
+        this.pendingSlCheck.set({
+          scope: 'reentry',
+          entry: updated.reentry_price,
+          stoploss: updated.reentry_stoploss,
+          distance,
+        });
+        this.activeField.set('reentry_stoploss');
+        this.pushLog(
+          'step',
+          `Warning: Re-entry SL distance is ${distance} pts (> ${MAX_SL_POINTS})`,
+        );
+        await this.speakAndLog("That's a big stop loss, are you sure about that?");
+        return true;
+      }
+    }
+
+    return false;
   }
 
   private async executeReviewDecision(decision: LoggerReviewDecision): Promise<void> {
@@ -649,7 +1002,8 @@ export class AgentStateService implements OnDestroy {
           >;
           for (const [field, value] of entries) {
             if (value !== undefined) {
-              this.patchSingleField(field, value);
+              const blocked = await this.commitFieldWithValidation(field, value);
+              if (blocked) return;
             }
           }
           await this.speakAndLog(decision.spoken_reply || 'Updated.');
@@ -668,6 +1022,8 @@ export class AgentStateService implements OnDestroy {
   }
 
   private async resumeLoggerFlow(): Promise<void> {
+    if (this.pendingSlCheck()) return;
+
     if (this.missingCount() > 0) {
       this.isReviewing.set(false);
       await this.promptNextMissingField();
@@ -714,6 +1070,20 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
+  /**
+   * Direction-aware SL-hit points:
+   * - LONG:  SL - Entry (e.g. 20400 - 20450 = -50)
+   * - SHORT: Entry - SL (e.g. 43200 - 43250 = -50)
+   */
+  private computeSlHitEffectivePoints(
+    direction: TradeDirection | null,
+    entry: number,
+    stoploss: number,
+  ): number {
+    const raw = direction === 'SHORT' ? entry - stoploss : stoploss - entry;
+    return Math.round(raw * 100) / 100;
+  }
+
   // ---------------------------------------------------------------------------
   // Local Parsers + Step 6 Gemini Flash-Lite Hook Boundaries
   // ---------------------------------------------------------------------------
@@ -721,7 +1091,11 @@ export class AgentStateService implements OnDestroy {
   private async parseFieldValue(
     field: TradeFieldName,
     transcript: string,
-  ): Promise<{ valid: boolean; value: DraftTrade[TradeFieldName] }> {
+  ): Promise<{
+    valid: boolean;
+    value: DraftTrade[TradeFieldName];
+    errorMessage?: string;
+  }> {
     const step = this.getStepConfig(field);
     if (!step) return { valid: false, value: null };
 
@@ -759,7 +1133,11 @@ export class AgentStateService implements OnDestroy {
         this.isThinking.set(false);
         if (num === null) return { valid: false, value: null };
         if (step.parser === 'price' && num <= 0) {
-          return { valid: false, value: null };
+          return {
+            valid: false,
+            value: null,
+            errorMessage: `${step.label} must be greater than zero. ${step.prompt}`,
+          };
         }
         return { valid: true, value: num };
       }
@@ -789,6 +1167,19 @@ export class AgentStateService implements OnDestroy {
 
       const namedField = this.detectNamedField(transcript);
       if (namedField) {
+        if (namedField === 'exit_price' && SL_HIT_PATTERN.test(transcript)) {
+          const d = this.draft();
+          if (d.entry_price !== null && d.stoploss !== null) {
+            const pts = this.computeSlHitEffectivePoints(d.direction, d.entry_price, d.stoploss);
+            this.effectivePointsFromSlHit = true;
+            return {
+              action: 'PATCH_FIELDS',
+              patch: { exit_price: d.stoploss, effective_points: pts },
+              spoken_reply: `Exit set to stop loss, effective points ${pts}.`,
+            };
+          }
+        }
+
         const parsed = await this.parseFieldValue(namedField, transcript);
         const step = this.getStepConfig(namedField);
         if (parsed.valid) {
@@ -807,6 +1198,19 @@ export class AgentStateService implements OnDestroy {
 
       const currentTarget = this.activeField() ?? this.lastUpdatedFields()[0] ?? null;
       if (this.isInterruptCorrection() && currentTarget) {
+        if (currentTarget === 'exit_price' && SL_HIT_PATTERN.test(transcript)) {
+          const d = this.draft();
+          if (d.entry_price !== null && d.stoploss !== null) {
+            const pts = this.computeSlHitEffectivePoints(d.direction, d.entry_price, d.stoploss);
+            this.effectivePointsFromSlHit = true;
+            return {
+              action: 'PATCH_FIELDS',
+              patch: { exit_price: d.stoploss, effective_points: pts },
+              spoken_reply: `Exit set to stop loss, effective points ${pts}.`,
+            };
+          }
+        }
+
         const parsed = await this.parseFieldValue(currentTarget, transcript);
         if (parsed.valid) {
           const step = this.getStepConfig(currentTarget);
@@ -831,7 +1235,9 @@ export class AgentStateService implements OnDestroy {
     if (/\b(germany|german|ger\s*40|gear\s*40|jar\s*40|dax)\b/i.test(text)) {
       return 'GER40';
     }
-    if (/\b(u\.?\s*s\.?\s*30|u\.?\s*s\.?\s*a?\.?|united\s*states|america|dow)\b/i.test(text)) {
+    if (
+      /\b(america|american|u\.?\s*s\.?\s*30|u\.?\s*s\.?\s*a?\.?|united\s*states|dow)\b/i.test(text)
+    ) {
       return 'US30';
     }
     return null;
@@ -851,8 +1257,14 @@ export class AgentStateService implements OnDestroy {
   }
 
   private parseBoolean(text: string): boolean | null {
-    if (/\b(yes|yeah|yep|yup|true|did|reached|correct)\b/i.test(text)) return true;
-    if (/\b(no|nope|nah|false|didn't|did\s*not|none|negative)\b/i.test(text)) return false;
+    if (
+      /\b(not\s+(achieved|reached)|didn'?t|did\s*not|no|nope|nah|false|none|negative)\b/i.test(text)
+    ) {
+      return false;
+    }
+    if (/\b(yes|yeah|yep|yup|true|did|reached|achieved|correct)\b/i.test(text)) {
+      return true;
+    }
     return null;
   }
 
@@ -953,6 +1365,8 @@ export class AgentStateService implements OnDestroy {
     this.lastUpdatedFields.set([]);
     this.isReviewing.set(false);
     this.isInterruptCorrection.set(false);
+    this.pendingSlCheck.set(null);
+    this.effectivePointsFromSlHit = false;
     this.previousDraftSnapshot = null;
     this.taskLog.set([]);
   }

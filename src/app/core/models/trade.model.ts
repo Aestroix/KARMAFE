@@ -93,7 +93,7 @@ export const LOGGER_PRE_REENTRY_STEPS: LoggerStepConfig[] = [
   {
     field: 'instrument',
     label: 'Instrument',
-    prompt: 'Germany or US?',
+    prompt: 'Germany or America?',
     parser: 'instrument',
     usesFlashNormalizer: false,
   },
@@ -162,7 +162,7 @@ export const LOGGER_POST_REENTRY_STEPS: LoggerStepConfig[] = [
   {
     field: 'reached_1_to_2',
     label: '1:2 Reached',
-    prompt: 'Reached 1 to 2?',
+    prompt: 'Whether 1 is to 2 achieved?',
     parser: 'boolean',
     usesFlashNormalizer: false,
   },

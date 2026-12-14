@@ -245,37 +245,38 @@ export class VoiceService implements OnDestroy {
     );
     if (!cleanEnglish.length) return;
 
-    // 1. Match preferred natural voice names (prefer Enhanced/Premium/Natural if installed)
-    for (const preferred of PREFERRED_VOICE_NAMES) {
-      const enhanced = cleanEnglish.find(
-        (v) =>
-          v.name.toLowerCase().includes(preferred.toLowerCase()) &&
-          /enhanced|premium|natural/i.test(v.name),
-      );
-      if (enhanced) {
-        this.selectedVoice = enhanced;
-        this.activeVoiceName.set(enhanced.name);
-        return;
-      }
-
-      const exact = cleanEnglish.find((v) =>
-        v.name.toLowerCase().includes(preferred.toLowerCase()),
-      );
-      if (exact) {
-        this.selectedVoice = exact;
-        this.activeVoiceName.set(exact.name);
-        return;
-      }
+    // 1. Locked-in primary voice
+    const primary = cleanEnglish.find((v) => v.name === 'Google UK English Male');
+    if (primary) {
+      this.applyVoice(primary);
+      return;
     }
 
-    // 2. Fallback to any clean local en-US / en-GB / en-IN voice
-    const fallback =
-      cleanEnglish.find((v) => v.lang.toLowerCase() === 'en-us' && v.localService) ??
-      cleanEnglish.find((v) => v.lang.toLowerCase() === 'en-us') ??
+    // 2. High-quality fallback (Safari / iOS Enhanced & Premium or other Google cloud voices)
+    const fallbackCloudOrEnhanced =
+      cleanEnglish.find((v) => /premium|enhanced|natural|neural/i.test(v.name)) ??
+      cleanEnglish.find((v) => v.name === 'Google US English') ??
+      cleanEnglish.find((v) => v.name === 'Google UK English Female');
+    if (fallbackCloudOrEnhanced) {
+      this.applyVoice(fallbackCloudOrEnhanced);
+      return;
+    }
+
+    // 3. Offline macOS fallback (Daniel matches the UK male tone closest)
+    const offlineFallback =
+      cleanEnglish.find((v) => v.name === 'Daniel') ??
+      cleanEnglish.find((v) =>
+        PREFERRED_VOICE_NAMES.some((p) => v.name.toLowerCase().includes(p.toLowerCase())),
+      ) ??
       cleanEnglish[0];
 
-    this.selectedVoice = fallback;
-    this.activeVoiceName.set(fallback.name);
+    this.applyVoice(offlineFallback);
+  }
+
+  private applyVoice(voice: SpeechSynthesisVoice): void {
+    this.selectedVoice = voice;
+    this.activeVoiceName.set(voice.name);
+    console.info('[K.A.R.M.A. Voice]', voice.name, voice.lang);
   }
 
   private initRecognition(): void {
