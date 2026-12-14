@@ -130,46 +130,6 @@
             </div>
             <div
               class="field-cell"
-              [class.active-field]="state.activeField() === 'is_reentry'"
-              [class.updated]="state.isUpdated('is_reentry')"
-            >
-              <dt>Re-entry</dt>
-              <dd>
-                {{
-                  state.draft().is_reentry === null ? '—' : state.draft().is_reentry ? 'Yes' : 'No'
-                }}
-              </dd>
-            </div>
-
-            @if (state.draft().is_reentry) {
-              <div
-                class="field-cell"
-                [class.active-field]="state.activeField() === 'reentry_price'"
-                [class.updated]="state.isUpdated('reentry_price')"
-              >
-                <dt>Re-entry Price</dt>
-                <dd>{{ state.draft().reentry_price ?? '—' }}</dd>
-              </div>
-              <div
-                class="field-cell"
-                [class.active-field]="state.activeField() === 'reentry_stoploss'"
-                [class.updated]="state.isUpdated('reentry_stoploss')"
-              >
-                <dt>Re-entry SL</dt>
-                <dd>{{ state.draft().reentry_stoploss ?? '—' }}</dd>
-              </div>
-              <div
-                class="field-cell"
-                [class.active-field]="state.activeField() === 'reentry_exit'"
-                [class.updated]="state.isUpdated('reentry_exit')"
-              >
-                <dt>Re-entry Exit</dt>
-                <dd>{{ state.draft().reentry_exit ?? '—' }}</dd>
-              </div>
-            }
-
-            <div
-              class="field-cell"
               [class.active-field]="state.activeField() === 'reached_1_to_2'"
               [class.updated]="state.isUpdated('reached_1_to_2')"
             >

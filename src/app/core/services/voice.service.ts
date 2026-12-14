@@ -88,6 +88,15 @@ export class VoiceService implements OnDestroy {
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private activeSpeakResolver: (() => void) | null = null;
 
+  private interimFlushMs = 950;
+  private silenceFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private forcedFlushText: string | null = null;
+
+  /** Tunes how quickly settled interim speech is finalized (shorter for yes/no & single numbers) */
+  setInterimFlushMs(ms: number): void {
+    this.interimFlushMs = Math.max(400, ms);
+  }
+
   constructor(private ngZone: NgZone) {
     this.initRecognition();
     this.initVoices();
@@ -96,6 +105,8 @@ export class VoiceService implements OnDestroy {
   ngOnDestroy(): void {
     this.keepListening = false;
     this.clearRestartTimer();
+    this.clearSilenceFlushTimer();
+    this.forcedFlushText = null;
     this.stopAll();
     this.recognition?.abort();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -138,6 +149,8 @@ export class VoiceService implements OnDestroy {
   pauseListening(): void {
     this.keepListening = false;
     this.clearRestartTimer();
+    this.clearSilenceFlushTimer();
+    this.forcedFlushText = null;
     this.interimTranscript.set('');
     try {
       this.recognition?.stop();
@@ -160,6 +173,9 @@ export class VoiceService implements OnDestroy {
     const shouldResumeAfter = this.keepListening || this.unlocked();
     this.clearRestartTimer();
     try {
+      this.clearRestartTimer();
+      this.clearSilenceFlushTimer();
+      this.forcedFlushText = null;
       this.recognition?.abort();
     } catch {
       // Ignore
@@ -190,7 +206,7 @@ export class VoiceService implements OnDestroy {
           done?.();
 
           if (shouldResumeAfter && this.keepListening) {
-            this.scheduleRestart(200);
+            this.scheduleRestart(80);
           }
         });
       };
@@ -210,6 +226,8 @@ export class VoiceService implements OnDestroy {
     this.cancelSpeechOnly();
     this.interimTranscript.set('');
     this.clearRestartTimer();
+    this.clearSilenceFlushTimer();
+    this.forcedFlushText = null;
 
     if (resumeMic && this.unlocked()) {
       this.keepListening = true;
@@ -319,18 +337,30 @@ export class VoiceService implements OnDestroy {
           }
         }
 
-        this.interimTranscript.set(interim.trim());
-
         const cleanFinal = finalChunk.trim();
+        const cleanInterim = interim.trim();
+
         if (cleanFinal) {
+          this.clearSilenceFlushTimer();
+          this.forcedFlushText = null;
           this.interimTranscript.set('');
           this.finalTranscript$.next(cleanFinal);
+          return;
+        }
+
+        this.interimTranscript.set(cleanInterim);
+        if (cleanInterim) {
+          this.armSilenceFlush(cleanInterim);
         }
       });
     };
 
     rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
       this.ngZone.run(() => {
+        if (event.error === 'phrases-not-supported') {
+          (rec as unknown as { phrases?: unknown[] }).phrases = [];
+          return;
+        }
         if (event.error === 'no-speech' || event.error === 'aborted') {
           return;
         }
@@ -345,9 +375,20 @@ export class VoiceService implements OnDestroy {
 
     rec.onend = () => {
       this.ngZone.run(() => {
+        this.clearSilenceFlushTimer();
         this.isListening.set(false);
+
+        // If stop() was triggered by our silence flush and Chrome dropped the short interim,
+        // emit the settled interim once directly.
+        const pending = this.forcedFlushText;
+        this.forcedFlushText = null;
+        if (pending && !this.isSpeaking()) {
+          this.interimTranscript.set('');
+          this.finalTranscript$.next(pending);
+        }
+
         if (this.keepListening && !this.isSpeaking()) {
-          this.scheduleRestart(220);
+          this.scheduleRestart(pending ? 60 : 150);
         }
       });
     };
@@ -383,6 +424,30 @@ export class VoiceService implements OnDestroy {
     if (this.restartTimer !== null) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
+    }
+  }
+
+  private armSilenceFlush(snapshot: string): void {
+    this.clearSilenceFlushTimer();
+    this.silenceFlushTimer = setTimeout(() => {
+      if (this.isSpeaking() || !this.isListening()) return;
+      const latest = this.interimTranscript().trim() || snapshot;
+      if (!latest) return;
+
+      this.forcedFlushText = latest;
+      try {
+        // stop() (unlike abort()) asks Chrome to flush and finalize the current utterance
+        this.recognition?.stop();
+      } catch {
+        // Safe to ignore transient state errors
+      }
+    }, this.interimFlushMs);
+  }
+
+  private clearSilenceFlushTimer(): void {
+    if (this.silenceFlushTimer !== null) {
+      clearTimeout(this.silenceFlushTimer);
+      this.silenceFlushTimer = null;
     }
   }
 }
