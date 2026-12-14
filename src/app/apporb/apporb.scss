@@ -147,6 +147,13 @@ canvas {
   }
 }
 
+.task-history-stream {
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: none; // hides clunky native scrollbar
+  mask-image: linear-gradient(to bottom, transparent 0%, black 32%, black 88%, transparent 100%);
+}
+
 @media (max-width: 960px) {
   .orb-stage.docked {
     transform: translate(calc(45vw - clamp(52px, 6vw, 84px)), calc(45vh - clamp(52px, 6vh, 84px)))

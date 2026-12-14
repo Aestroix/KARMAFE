@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 export type OrbSectorId = 'idle' | 'logger' | 'fetcher' | 'analytics';
+export type OrbActivityState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 export interface SectorMeta {
   id: OrbSectorId;

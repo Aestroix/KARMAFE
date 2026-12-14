@@ -1,7 +1,7 @@
-import { Component, computed, signal } from '@angular/core';
+import { Component, computed, signal, HostListener } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AppOrbComponent } from './apporb/apporb';
-import { OrbSectorId } from './apporb/orbmodel';
+import { OrbSectorId, OrbActivityState } from './apporb/orbmodel';
 
 export interface DraftTrade {
   trade_date: string | null;
@@ -130,5 +130,23 @@ export class App {
   confirmSave(): void {
     if (this.missingCount() > 0) return;
     this.agentPrompt.set('Trade staged and ready for Flask POST /api/trades.');
+  }
+
+  orbState = signal<OrbActivityState>('idle');
+
+  setOrbState(state: OrbActivityState): void {
+    this.orbState.set(state);
+  }
+
+  @HostListener('window:keydown.space', ['$event'])
+  onSpaceInterrupt(event: Event): void {
+    const target = event.target as HTMLElement | null;
+    if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
+      return;
+    }
+    if (this.orbState() !== 'idle') {
+      event.preventDefault();
+      this.orbState.set('idle');
+    }
   }
 }

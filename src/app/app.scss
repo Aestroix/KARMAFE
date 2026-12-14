@@ -380,3 +380,35 @@
     transform: translate3d(8vw, -6vh, 0) scale(1.1);
   }
 }
+
+.state-switch {
+  display: flex;
+  gap: 6px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.state-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &.active,
+  &:hover {
+    color: var(--text-primary);
+    border-color: rgba(255, 168, 52, 0.5);
+    background: rgba(255, 168, 52, 0.15);
+  }
+}
+.hud-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}

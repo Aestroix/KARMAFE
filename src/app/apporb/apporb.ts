@@ -15,7 +15,7 @@ import {
   ViewChildren,
 } from '@angular/core';
 import * as THREE from 'three';
-import { buildDynamicSectorLayouts, OrbSectorId, SectorLayout } from './orbmodel';
+import { buildDynamicSectorLayouts, OrbActivityState, OrbSectorId, SectorLayout } from './orbmodel';
 
 const PARTICLE_VERTEX_SHADER = `
   attribute float aPhase;
@@ -30,6 +30,9 @@ const PARTICLE_VERTEX_SHADER = `
   uniform float uExtrudes[4];
   uniform vec3 uHoverDir;
   uniform float uHoverStrength;
+  uniform float uThinking;
+  uniform float uListening;
+  uniform float uSpeaking;
 
   varying vec3 vColor;
   varying float vAlpha;
@@ -38,10 +41,11 @@ const PARTICLE_VERTEX_SHADER = `
     vec3 n = normalize(position);
 
     // Living 3D liquid current that makes the 4 zones intertwine organically
+    float flowBoost = 1.0 + uThinking * 0.4;
     vec3 swirl = vec3(
-      sin(n.y * 3.6 + uTime * 0.48) * cos(n.z * 3.1 - uTime * 0.34),
-      sin(n.z * 3.6 - uTime * 0.39) * cos(n.x * 3.1 + uTime * 0.44),
-      sin(n.x * 3.6 + uTime * 0.41) * cos(n.y * 3.1 - uTime * 0.36)
+      sin(n.y * 3.6 + uTime * 0.48 * flowBoost) * cos(n.z * 3.1 - uTime * 0.34 * flowBoost),
+      sin(n.z * 3.6 - uTime * 0.39 * flowBoost) * cos(n.x * 3.1 + uTime * 0.44 * flowBoost),
+      sin(n.x * 3.6 + uTime * 0.41 * flowBoost) * cos(n.y * 3.1 - uTime * 0.36 * flowBoost)
     );
     vec3 warpedN = normalize(n + swirl * 0.17);
 
@@ -55,7 +59,7 @@ const PARTICLE_VERTEX_SHADER = `
       }
     }
 
-    // Smooth gradient mixing with less mid-zone muddying
+    // Smooth gradient mixing with clean mid-zone chroma
     float sharpness = 5.8;
     float weights[4];
     float weightSum = 0.0;
@@ -72,11 +76,11 @@ const PARTICLE_VERTEX_SHADER = `
       blendedExtrude += uExtrudes[i] * w;
     }
 
-    // Travelling pole-to-pole breathing pulse (~6.2s cycle)
-    float pulseSweep = 1.45 - fract(uTime * 0.16) * 2.9;
+    // Travelling pole-to-pole breathing pulse
+    float pulseSweep = 1.45 - fract(uTime * (0.16 + uThinking * 0.1)) * 2.9;
     float pulseBand = exp(-pow((n.y - pulseSweep) * 4.2, 2.0));
 
-    // Subtle tangential drift so individual dots feel fluid rather than pinned
+    // Subtle tangential drift so individual dots feel fluid
     vec3 refAxis = abs(n.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 surfTanA = normalize(cross(n, refAxis));
     vec3 surfTanB = cross(n, surfTanA);
@@ -85,13 +89,19 @@ const PARTICLE_VERTEX_SHADER = `
         surfTanB * cos(uTime * 0.72 + aPhase * 1.3)) *
       0.014;
 
-    // Multi-frequency organic breathing + active-zone swell
+    // Multi-frequency organic breathing + activity state modulation
     float breath =
       sin(uTime * 1.35 + aPhase + dot(n, vec3(2.2, 1.8, 2.5))) *
       (0.022 + blendedExtrude * 0.022);
     float globalLung = sin(uTime * 0.9) * 0.018;
     float extrudeDist = blendedExtrude * 0.15;
     float pulseLift = pulseBand * 0.036;
+
+    // Hybrid reaction: gently tighten during thinking, expand on listen, rhythmic breath on speak
+    float stateRadiusShift =
+      -uThinking * 0.035 +
+      uListening * (0.055 + sin(uTime * 5.0) * 0.012) +
+      uSpeaking * (sin(uTime * 4.0) * 0.035);
 
     // Interactive magnetic hover ripple
     float hoverDot = dot(n, uHoverDir);
@@ -107,7 +117,7 @@ const PARTICLE_VERTEX_SHADER = `
       hoverMask * (1.0 - smoothstep(0.95, 1.0, hoverDot) * 0.45) * 0.15;
 
     vec3 displaced =
-      n * (uRadius + globalLung + breath + extrudeDist + pulseLift + hoverLift) +
+      n * (uRadius + stateRadiusShift + globalLung + breath + extrudeDist + pulseLift + hoverLift) +
       microSwim +
       tangentDir * hoverPart;
 
@@ -120,29 +130,34 @@ const PARTICLE_VERTEX_SHADER = `
     float fresnelRim = pow(1.0 - abs(viewNormal.z), 2.1);
     float twinkle = 0.82 + 0.18 * sin(uTime * 2.6 + aPhase * 3.1);
 
-    // Boost chroma so additive dots radiate rich color instead of muting into navy/white
     float luma = dot(blendedColor, vec3(0.299, 0.587, 0.114));
     vec3 vividColor = clamp(mix(vec3(luma), blendedColor, 1.35), 0.0, 1.0);
 
     vec3 baseCol = vividColor * (0.96 + blendedExtrude * 0.34);
     vec3 finalCol =
       baseCol +
-      vividColor * (fresnelRim * 0.72 + pulseBand * 0.42);
+      vividColor * (fresnelRim * (0.72 + uThinking * 0.35) + pulseBand * 0.42);
     finalCol = mix(
       finalCol,
       vec3(0.96, 0.99, 1.0),
       hoverMask * 0.68 + fresnelRim * 0.06 + pulseBand * 0.1
     );
 
+    // During thinking, soften the outer shell into a glass halo while keeping the Fresnel edge legible
+    float thinkingHaloFade = mix(1.0, 0.36 + fresnelRim * 0.42, uThinking);
+    float listenBoost = uListening * 0.14;
+
     vColor = finalCol;
     vAlpha =
       twinkle *
+      thinkingHaloFade *
       (0.11 +
         frontFactor * 0.58 +
         fresnelRim * 0.32 +
         pulseBand * 0.24 +
         blendedExtrude * 0.22 +
-        hoverMask * 0.34);
+        listenBoost) +
+      hoverMask * 0.34;
 
     gl_PointSize =
       aSize *
@@ -169,7 +184,7 @@ const PARTICLE_FRAGMENT_SHADER = `
   }
 `;
 
-/* Translucent additive inner liquid-energy glow (replaces opaque dark core) */
+/* Translucent additive inner liquid-energy glow */
 const INNER_CORE_VERTEX_SHADER = `
   varying vec3 vNormalView;
   varying vec3 vViewDir;
@@ -187,6 +202,7 @@ const INNER_CORE_VERTEX_SHADER = `
 const INNER_CORE_FRAGMENT_SHADER = `
   uniform float uTime;
   uniform vec3 uActiveColor;
+  uniform float uThinking;
 
   varying vec3 vNormalView;
   varying vec3 vViewDir;
@@ -196,7 +212,6 @@ const INNER_CORE_FRAGMENT_SHADER = `
     float ndotv = clamp(abs(dot(normalize(vNormalView), normalize(vViewDir))), 0.0, 1.0);
     float rim = pow(1.0 - ndotv, 1.85);
 
-    // Subtle internal caustic ribbons moving inside the hollow glass shell
     float caustic =
       sin(vLocalPos.x * 5.0 + uTime * 0.85) *
       cos(vLocalPos.y * 5.0 - uTime * 0.7) *
@@ -205,9 +220,102 @@ const INNER_CORE_FRAGMENT_SHADER = `
     float breath = 0.8 + 0.2 * sin(uTime * 1.15);
 
     vec3 col = mix(uActiveColor * 0.95, vec3(0.92, 0.97, 1.0), rim * 0.22);
-    float alpha = (rim * 0.3 + ribbon * 0.12) * breath;
+    float corePresence = mix(1.0, 0.45, uThinking);
+    float alpha = (rim * 0.3 + ribbon * 0.12) * breath * corePresence;
 
     gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+/* Hybrid GPU Silk Filament Core — horizontal & strictly contained inside the inner sphere */
+const SILK_VERTEX_SHADER = `
+  attribute float aPointPhase;
+  attribute float aLinePhase;
+  attribute float aSide;
+  attribute float aTrailIdx;
+
+  uniform float uTime;
+  uniform float uInnerRadius;
+  uniform float uThinking;
+  uniform float uListening;
+  uniform float uSpeaking;
+
+  varying float vEnvelope;
+  varying float vTrailFade;
+  varying float vDensity;
+
+  const float PI = 3.14159265359;
+  const float HALF_PI = 1.57079632679;
+
+  void main() {
+    float activeAmt = clamp(uThinking + uListening * 0.78 + uSpeaking * 0.88, 0.0, 1.0);
+
+    // Phase-lagged ghost trails replicate p5.js persistence on the GPU
+    float speed = 0.68 + uThinking * 0.52 + uSpeaking * 0.2;
+    float t = uTime * speed - aTrailIdx * 0.14;
+
+    float p = aPointPhase;
+    float lp = aLinePhase;
+
+    // Horizontal spine running left-to-right strictly inside the inner sphere
+    float halfSpan = uInnerRadius * 0.98;
+    float x = mix(-halfSpan, halfSpan, p);
+
+    // Exact maximum radial clearance inside the inner sphere at this x position
+    float maxCrossRadius = sqrt(max(0.0, uInnerRadius * uInnerRadius - x * x));
+
+    // Harmonic spindle math from the p5.js pattern
+    float envelope = sin(p * PI);
+    float wave1 = sin(t + lp) * 60.0;
+    float wave2 = sin(p * 8.0 + t * 2.0) * 40.0;
+    float centerComplexity = pow(cos(p * PI - HALF_PI), 2.0) * 100.0;
+
+    float complexityMix = clamp(
+      uThinking * 1.0 + uSpeaking * 0.26 + uListening * 0.32,
+      0.0,
+      1.0
+    );
+    float wave3 = cos(lp * 4.0 - t) * centerComplexity * complexityMix;
+
+    float spreadScale =
+      uThinking * 1.0 +
+      uSpeaking * (0.72 + 0.14 * sin(uTime * 3.8)) +
+      uListening * (0.36 + 0.09 * sin(uTime * 5.2 + p * 6.0));
+
+    // Normalize peak (~260) into inner-sphere scale and clamp to maxCrossRadius
+    float normalizedWave =
+      (wave1 + wave2 * (0.45 + uThinking * 0.55) + wave3 + 58.0) / 260.0;
+    float rawR = envelope * normalizedWave * uInnerRadius * 0.96 * spreadScale * activeAmt;
+    float maxR = maxCrossRadius * 0.98;
+    float r = clamp(rawR, -maxR, maxR);
+
+    // Spread vertically (Y) with subtle depth (Z) so horizontal ribbons have 3D volume
+    float depthAngle = sin(lp + uTime * 0.24) * 0.52;
+    float y = aSide * r * cos(depthAngle);
+    float z = aSide * r * sin(depthAngle) * 0.78;
+
+    vEnvelope = envelope;
+    vTrailFade = aTrailIdx < 0.5 ? 1.0 : (aTrailIdx < 1.5 ? 0.52 : 0.24);
+    vDensity = clamp(abs(wave3) / 100.0, 0.0, 1.0);
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(x, y, z, 1.0);
+  }
+`;
+
+const SILK_FRAGMENT_SHADER = `
+  uniform vec3 uActiveColor;
+  uniform float uSilkAlpha;
+
+  varying float vEnvelope;
+  varying float vTrailFade;
+  varying float vDensity;
+
+  void main() {
+    vec3 silkCol = mix(uActiveColor, vec3(0.95, 0.98, 1.0), 0.38 + vDensity * 0.44);
+    float poleSoft = smoothstep(0.0, 0.14, vEnvelope);
+    float alpha = uSilkAlpha * vTrailFade * poleSoft * (0.05 + vDensity * 0.055);
+
+    gl_FragColor = vec4(silkCol, alpha);
   }
 `;
 
@@ -229,7 +337,6 @@ const MOTES_VERTEX_SHADER = `
     float s = sin(angle);
 
     vec3 p = position;
-    // Slow orbital drift around Y + gentle vertical float
     vec3 drifted = vec3(
       p.x * c - p.z * s,
       p.y + sin(uTime * 0.45 + aPhase) * 0.14,
@@ -273,6 +380,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private labelRefs!: QueryList<ElementRef<HTMLButtonElement>>;
 
   @Input() activeSector: OrbSectorId = 'idle';
+  @Input() orbState: OrbActivityState = 'idle';
   @Input() sectorWeights?: Partial<Record<OrbSectorId, number>>;
   @Output() sectorSelected = new EventEmitter<OrbSectorId>();
 
@@ -282,9 +390,12 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
   private orbRoot = new THREE.Group();
+  private silkGroup = new THREE.Group();
+  private silkLines!: THREE.LineSegments;
   private hitSphereMesh!: THREE.Mesh;
   private particleMaterial!: THREE.ShaderMaterial;
   private innerCoreMaterial!: THREE.ShaderMaterial;
+  private silkMaterial!: THREE.ShaderMaterial;
   private motesMaterial!: THREE.ShaderMaterial;
 
   private targetQuaternion = new THREE.Quaternion();
@@ -294,8 +405,13 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private projectedVec = new THREE.Vector3();
   private swayEuler = new THREE.Euler();
 
-  private activeColorCurrent = new THREE.Color(0x38bdf8);
-  private activeColorTarget = new THREE.Color(0x38bdf8);
+  private activeColorCurrent = new THREE.Color(0x00dcff);
+  private activeColorTarget = new THREE.Color(0x00dcff);
+
+  // Smoothly interpolated activity states for the hybrid silk core
+  private thinkingCurrent = 0;
+  private listeningCurrent = 0;
+  private speakingCurrent = 0;
 
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
@@ -304,7 +420,6 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private targetHoverStrength = 0;
   private currentHoverStrength = 0;
 
-  // Full-viewport subtle parallax state
   private parallaxTarget = new THREE.Vector2(0, 0);
   private parallaxCurrent = new THREE.Vector2(0, 0);
   private dockedFadeCurrent = 1;
@@ -313,7 +428,6 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
   private clock = new THREE.Clock();
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
-
 
   private readonly sphereRadius = 1.18;
   private readonly baseCameraZ = 5.4;
@@ -342,6 +456,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.initScene();
     this.createHitSphere();
     this.createInnerAuroraCore();
+    this.createSilkThinkingCore();
     this.createParticleSphere();
     this.createAmbientMotes();
     this.alignToSector(this.activeSector, true);
@@ -372,7 +487,12 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.resizeObserver?.disconnect();
 
     this.scene?.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+      if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.Points ||
+        obj instanceof THREE.Line ||
+        obj instanceof THREE.LineSegments
+      ) {
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) {
           obj.material.forEach((m) => m.dispose());
@@ -484,7 +604,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     this.updateCameraFraming(width, height);
-    this.scene.add(this.orbRoot);
+    this.scene.add(this.orbRoot, this.silkGroup);
   }
 
   private updateCameraFraming(width: number, height: number): void {
@@ -513,9 +633,82 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
       uniforms: {
         uTime: { value: 0 },
         uActiveColor: { value: this.activeColorCurrent.clone() },
+        uThinking: { value: 0 },
       },
     });
     this.orbRoot.add(new THREE.Mesh(coreGeo, this.innerCoreMaterial));
+  }
+
+  private createSilkThinkingCore(): void {
+    const numLines = 34;
+    const segmentsPerLine = 48;
+    const sides = [-1, 1];
+    const trails = 3;
+
+    const totalVertices = numLines * sides.length * trails * segmentsPerLine * 2;
+    const positions = new Float32Array(totalVertices * 3);
+    const pointPhases = new Float32Array(totalVertices);
+    const linePhases = new Float32Array(totalVertices);
+    const sideAttr = new Float32Array(totalVertices);
+    const trailIdxAttr = new Float32Array(totalVertices);
+
+    let vCursor = 0;
+    for (let trail = 0; trail < trails; trail++) {
+      for (let i = 0; i < numLines; i++) {
+        const linePhase = (i / numLines) * Math.PI * 2;
+        for (const side of sides) {
+          for (let j = 0; j < segmentsPerLine; j++) {
+            const p0 = j / segmentsPerLine;
+            const p1 = (j + 1) / segmentsPerLine;
+
+            // Segment start vertex (aligned along X)
+            positions[vCursor * 3] = (p0 - 0.5) * 2;
+            pointPhases[vCursor] = p0;
+            linePhases[vCursor] = linePhase;
+            sideAttr[vCursor] = side;
+            trailIdxAttr[vCursor] = trail;
+            vCursor++;
+
+            // Segment end vertex (aligned along X)
+            positions[vCursor * 3] = (p1 - 0.5) * 2;
+            pointPhases[vCursor] = p1;
+            linePhases[vCursor] = linePhase;
+            sideAttr[vCursor] = side;
+            trailIdxAttr[vCursor] = trail;
+            vCursor++;
+          }
+        }
+      }
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aPointPhase', new THREE.BufferAttribute(pointPhases, 1));
+    geometry.setAttribute('aLinePhase', new THREE.BufferAttribute(linePhases, 1));
+    geometry.setAttribute('aSide', new THREE.BufferAttribute(sideAttr, 1));
+    geometry.setAttribute('aTrailIdx', new THREE.BufferAttribute(trailIdxAttr, 1));
+
+    this.silkMaterial = new THREE.ShaderMaterial({
+      vertexShader: SILK_VERTEX_SHADER,
+      fragmentShader: SILK_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uInnerRadius: { value: this.sphereRadius * 0.72 },
+        uThinking: { value: 0 },
+        uListening: { value: 0 },
+        uSpeaking: { value: 0 },
+        uSilkAlpha: { value: 0 },
+        uActiveColor: { value: this.activeColorCurrent.clone() },
+      },
+    });
+
+    this.silkLines = new THREE.LineSegments(geometry, this.silkMaterial);
+    this.silkLines.frustumCulled = false;
+    this.silkLines.visible = false;
+    this.silkGroup.add(this.silkLines);
   }
 
   private createParticleSphere(): void {
@@ -572,6 +765,9 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
         },
         uHoverDir: { value: this.smoothHoverDir.clone() },
         uHoverStrength: { value: 0 },
+        uThinking: { value: 0 },
+        uListening: { value: 0 },
+        uSpeaking: { value: 0 },
       },
     });
 
@@ -623,7 +819,6 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
       },
     });
 
-    // Added to scene (not orbRoot) so motes drift calmly independent of orb slerp
     this.scene.add(new THREE.Points(geometry, this.motesMaterial));
   }
 
@@ -704,7 +899,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.rafId = requestAnimationFrame(this.animate);
     const elapsed = this.clock.getElapsedTime();
 
-    // Smooth camera parallax across the whole viewport
+    // Smooth camera parallax across the viewport
     this.parallaxCurrent.lerp(this.parallaxTarget, 0.05);
     const parallaxScale = this.isDocked ? 0.04 : 0.18;
     this.camera.position.x = this.parallaxCurrent.x * parallaxScale;
@@ -712,7 +907,7 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
     this.camera.position.z = this.baseCameraZActual;
     this.camera.lookAt(0, 0, 0);
 
-    // Living micro-sway that steadies when hovering the orb
+    // Living micro-sway for the outer shell
     const swayScale = 1 - this.currentHoverStrength * 0.72;
     this.swayEuler.set(
       Math.sin(elapsed * 0.45) * 0.055 * swayScale,
@@ -724,6 +919,11 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
 
     this.orbRoot.quaternion.slerp(this.combinedQuaternion, 0.065);
 
+    // Subtle horizontal roll/yaw inside the inner sphere (preserves spherical containment)
+    this.silkGroup.rotation.x = Math.sin(elapsed * 0.35) * 0.22;
+    this.silkGroup.rotation.y = Math.cos(elapsed * 0.28) * 0.16;
+    this.silkGroup.rotation.z = Math.sin(elapsed * 0.22) * 0.03;
+
     const extrudeUniform = this.particleMaterial.uniforms['uExtrudes'].value as number[];
     for (let i = 0; i < this.sectorLayouts.length; i++) {
       const sec = this.sectorLayouts[i];
@@ -732,25 +932,61 @@ export class AppOrbComponent implements OnInit, AfterViewInit, OnChanges, OnDest
       extrudeUniform[i] = sec.currentExtrude;
     }
 
+    // Smooth activity-state transitions (faster damping when returning to idle / Space interrupt)
+    const targetThink = this.orbState === 'thinking' ? 1 : 0;
+    const targetListen = this.orbState === 'listening' ? 1 : 0;
+    const targetSpeak = this.orbState === 'speaking' ? 1 : 0;
+
+    this.thinkingCurrent +=
+      (targetThink - this.thinkingCurrent) * (targetThink === 0 ? 0.18 : 0.075);
+    this.listeningCurrent +=
+      (targetListen - this.listeningCurrent) * (targetListen === 0 ? 0.18 : 0.09);
+    this.speakingCurrent +=
+      (targetSpeak - this.speakingCurrent) * (targetSpeak === 0 ? 0.18 : 0.09);
+
+    const silkAlpha = Math.min(
+      1,
+      this.thinkingCurrent + this.listeningCurrent * 0.72 + this.speakingCurrent * 0.85,
+    );
+    this.silkLines.visible = silkAlpha > 0.004;
+
     this.currentHoverStrength += (this.targetHoverStrength - this.currentHoverStrength) * 0.14;
     if (this.currentHoverStrength > 0.005) {
       this.smoothHoverDir.lerp(this.targetHoverDir, 0.22).normalize();
     }
 
-    // Smooth active color + docked ambient-mote fade
     this.activeColorCurrent.lerp(this.activeColorTarget, 0.06);
     const desiredMoteFade = this.isDocked ? 0.08 : 1.0;
     this.dockedFadeCurrent += (desiredMoteFade - this.dockedFadeCurrent) * 0.08;
 
+    // Update particle shell uniforms
     this.particleMaterial.uniforms['uTime'].value = elapsed;
     this.particleMaterial.uniforms['uHoverStrength'].value = this.currentHoverStrength;
+    this.particleMaterial.uniforms['uThinking'].value = this.thinkingCurrent;
+    this.particleMaterial.uniforms['uListening'].value = this.listeningCurrent;
+    this.particleMaterial.uniforms['uSpeaking'].value = this.speakingCurrent;
     (this.particleMaterial.uniforms['uHoverDir'].value as THREE.Vector3).copy(this.smoothHoverDir);
 
+    // Update inner caustic glow uniforms
     this.innerCoreMaterial.uniforms['uTime'].value = elapsed;
+    this.innerCoreMaterial.uniforms['uThinking'].value = this.thinkingCurrent;
     (this.innerCoreMaterial.uniforms['uActiveColor'].value as THREE.Color).copy(
       this.activeColorCurrent,
     );
 
+    // Update hybrid silk core uniforms
+    if (this.silkLines.visible) {
+      this.silkMaterial.uniforms['uTime'].value = elapsed;
+      this.silkMaterial.uniforms['uThinking'].value = this.thinkingCurrent;
+      this.silkMaterial.uniforms['uListening'].value = this.listeningCurrent;
+      this.silkMaterial.uniforms['uSpeaking'].value = this.speakingCurrent;
+      this.silkMaterial.uniforms['uSilkAlpha'].value = silkAlpha;
+      (this.silkMaterial.uniforms['uActiveColor'].value as THREE.Color).copy(
+        this.activeColorCurrent,
+      );
+    }
+
+    // Update ambient motes uniforms
     this.motesMaterial.uniforms['uTime'].value = elapsed;
     this.motesMaterial.uniforms['uDockedFade'].value = this.dockedFadeCurrent;
     (this.motesMaterial.uniforms['uActiveColor'].value as THREE.Color).copy(
