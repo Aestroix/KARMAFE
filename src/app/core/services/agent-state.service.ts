@@ -19,34 +19,22 @@ import {
   TradeFieldName,
   TradeOutcome,
 } from '../models/trade.model';
-import { VoiceService } from './voice.service';
+import { VoiceService, VoiceUtterance } from './voice.service';
 
 const MAX_SL_POINTS = 200;
 const EXIT_SL_LENIENCY_POINTS = 10;
 
-const WEEKDAY_MAP: Record<string, number> = {
-  sunday: 0,
-  sun: 0,
-  monday: 1,
-  mon: 1,
-  tuesday: 2,
-  tue: 2,
-  tues: 2,
-  wednesday: 3,
-  wed: 3,
-  thursday: 4,
-  thu: 4,
-  thur: 4,
-  thurs: 4,
-  friday: 5,
-  fri: 5,
-  saturday: 6,
-  sat: 6,
+const FIELD_LABELS: Record<TradeFieldName, string> = {
+  trade_date: 'Date',
+  instrument: 'Instrument',
+  direction: 'Direction',
+  entry_price: 'Entry',
+  stoploss: 'Stoploss',
+  exit_price: 'Exit',
+  reached_1_to_2: '1:2 Reached',
+  effective_points: 'Points',
+  outcome: 'Outcome',
 };
-
-const WEEKDAY_NAMES_REGEX = Object.keys(WEEKDAY_MAP)
-  .sort((a, b) => b.length - a.length)
-  .join('|');
 
 const WORD_DIGITS: Record<string, string> = {
   zero: '0',
@@ -60,6 +48,27 @@ const WORD_DIGITS: Record<string, string> = {
   seven: '7',
   eight: '8',
   nine: '9',
+};
+
+const SPOKEN_TEENS_AND_TENS: Record<string, string> = {
+  ten: '10',
+  eleven: '11',
+  twelve: '12',
+  thirteen: '13',
+  fourteen: '14',
+  fifteen: '15',
+  sixteen: '16',
+  seventeen: '17',
+  eighteen: '18',
+  nineteen: '19',
+  twenty: '20',
+  thirty: '30',
+  forty: '40',
+  fifty: '50',
+  sixty: '60',
+  seventy: '70',
+  eighty: '80',
+  ninety: '90',
 };
 
 const SPOKEN_DAY_WORDS: Record<string, number> = {
@@ -136,9 +145,7 @@ const SPOKEN_DAY_WORDS: Record<string, number> = {
   'thirty-first': 31,
   'thirty one': 31,
 };
-const DAY_WORD_REGEX = Object.keys(SPOKEN_DAY_WORDS)
-  .sort((a, b) => b.length - a.length)
-  .join('|');
+
 const MONTH_MAP: Record<string, { num: number; name: string }> = {
   jan: { num: 1, name: 'January' },
   january: { num: 1, name: 'January' },
@@ -170,6 +177,34 @@ const MONTH_NAMES_REGEX = Object.keys(MONTH_MAP)
   .sort((a, b) => b.length - a.length)
   .join('|');
 
+const WEEKDAY_MAP: Record<string, number> = {
+  sunday: 0,
+  sun: 0,
+  monday: 1,
+  mon: 1,
+  tuesday: 2,
+  tue: 2,
+  tues: 2,
+  wednesday: 3,
+  wed: 3,
+  thursday: 4,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  friday: 5,
+  fri: 5,
+  saturday: 6,
+  sat: 6,
+};
+
+const WEEKDAY_NAMES_REGEX = Object.keys(WEEKDAY_MAP)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
+const DAY_WORD_REGEX = Object.keys(SPOKEN_DAY_WORDS)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
 const FIELD_ALIASES: Array<{ field: TradeFieldName; pattern: RegExp }> = [
   { field: 'trade_date', pattern: /\b(date|day)\b/i },
   {
@@ -185,14 +220,18 @@ const FIELD_ALIASES: Array<{ field: TradeFieldName; pattern: RegExp }> = [
     pattern: /\b(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two|target)\b/i,
   },
   { field: 'effective_points', pattern: /\b(effective\s*(points|price)|points|pts)\b/i },
-  { field: 'outcome', pattern: /\b(outcome|result|win|loss|breakeven)\b/i },
+  { field: 'outcome', pattern: /\b(outcome|result|win|loss)\b/i },
 ];
 
-/** Explicit SL-hit phrases (safe anywhere, including review/interrupts) */
+const LOG_TRIGGER_PATTERN =
+  /\b(log(s|ged|ging)?|lock(s|ed|ing)?|blog|lawg)\b|\bnew\s+(trade|entry)\b/i;
+
+const COMMIT_CONFIRM_PATTERN =
+  /\b(post(\s+it|\s+this)?|posted|posting|save(\s+it|\s+this)?|saved|commit|confirm(ed)?|submit|send\s+it|go\s+ahead|sure|yes|yeah|yep|yup|ok(ay)?|alright|all\s+good|looks?\s+good|everything\s+is\s+(correct|good|fine)|perfect|do\s+it|proceed|done)\b/i;
+
 const STRICT_SL_HIT_PATTERN =
   /\b(s\.?\s*l\.?|essel|esel|excel|stop\s*loss|stoploss|stop)\s*(got\s*|was\s*)?(hit|head|it|triggered|out|taken|touched|struck)\b|\b(hit|triggered)\s*(my\s*|the\s*)?(s\.?\s*l\.?|essel|esel|excel|stop\s*loss|stoploss)\b|\b(got\s+)?stopped\s+out\b/i;
 
-/** Context-aware SL-hit keywords specifically when activeField === 'exit_price' */
 const EXIT_FIELD_SL_HIT_PATTERN =
   /\b(hit|stopped(\s+out)?|got\s+stopped|stop\s*loss|stoploss|triggered|touched|essel|esel|excel|s\.?\s*l\.?)\b/i;
 
@@ -201,27 +240,14 @@ const MIDFLOW_EDIT_INTENT_PATTERN =
 
 const RESTART_PATTERN = /\b(start\s*over|restart|clear\s*everything|scratch(\s+this)?)\b/i;
 
-/** Idle trigger: catches "log" plus common Web Speech mishearings ("lock", "locked", "blog") */
-const LOG_TRIGGER_PATTERN =
-  /\b(log(s|ged|ging)?|lock(s|ed|ing)?|blog|lawg)\b|\bnew\s+(trade|entry)\b/i;
-
-/** Review commit phrases: catches "posted" (misheard "post it"), "go ahead", "sure", etc. */
-const COMMIT_CONFIRM_PATTERN =
-  /\b(post(\s+it|\s+this)?|posted|posting|save(\s+it|\s+this)?|saved|commit|confirm(ed)?|submit|send\s+it|go\s+ahead|sure|yes|yeah|yep|yup|ok(ay)?|alright|all\s+good|looks?\s+good|everything\s+is\s+(correct|good|fine)|perfect|do\s+it|proceed|done)\b/i;
-
-/** Wait / pause intent during field capture or review */
 const WAIT_INTENT_PATTERN =
   /\b(wait(\s+a\s+(sec|second|moment|bit|min|minute))?|hold\s+on|give\s+me\s+a\s+(sec|second|moment|minute)|one\s+(sec|second|moment)|just\s+a\s+(sec|second|moment)|hang\s+on|pause(\s+a\s+(sec|second|moment))?|let\s+me\s+check)\b/i;
 
 const RESUME_FROM_WAIT_PATTERN =
   /^\s*(ok(ay)?|ready|i'?m\s+ready|continue|go\s+ahead|resume|back|i'?m\s+back|alright)\s*$/i;
 
-/**
- * Natural phrases that return K.A.R.M.A. to idle from any active workspace.
- * Guarded so "change exit price" or "go back to entry" NEVER trigger a false exit.
- */
 const EXIT_TO_IDLE_PATTERN =
-  /\b((i\s+)?(don'?t|do\s+not)\s+want\s+to\s+continue|stop\s+(this|logging|fetching|now)|go\s+idle|back\s+to\s+(idle|home)|return\s+to\s+(idle|home)|go\s+home|exit\s+(this|logger|fetcher|analytics|mode|now|app)|close\s+(this|logger|fetcher|analytics|window)|leave\s+it|never\s*mind|nevermind|forget\s+it|drop\s+it|cancel|quit|abort|dismiss)\b|^\s*(exit|go\s+back)\s*$/i;
+  /\b((i\s+)?(don'?t|do\s+not)\s+want\s+to\s+continue|stop\s+(this|logging|fetching|now)|go\s+idle|back\s+to\s+(idle|home)|return\s+to\s+(idle|home)|go\s+home|exit\s+(this|logger|fetcher|analytics|mode|now|app)|close\s+(this|logger|fetcher|analytics|window)|leave\s+it|never\s*mind|nevermind|forget\s+it|drop\s+it|cancel|quit|abort|dismiss)\b|\bgo\s+back\b(?!\s+to\s+(?:the\s+)?(?:date|instrument|direction|entry|stop\s*loss|stoploss|s\.?\s*l\.?|exit|1|one|effective|points|outcome))|^\s*(?:please\s+|just\s+|ok(?:ay)?\s+|no\s+)?exit\s*[.!?]*$/i;
 
 const WAIT_REPLIES = [
   'Sure, waiting.',
@@ -232,7 +258,6 @@ const WAIT_REPLIES = [
   'All good, holding right here.',
 ];
 
-/** Exponential backoff windows (ms): 4-7m -> 14-18m -> 30-40m -> Dormant */
 const CHECK_IN_BACKOFF_RANGES_MS: ReadonlyArray<[number, number]> = [
   [4 * 60_000, 7 * 60_000],
   [14 * 60_000, 18 * 60_000],
@@ -269,12 +294,10 @@ type DateParseResult =
 
 @Injectable({ providedIn: 'root' })
 export class AgentStateService implements OnDestroy {
-  // Core orb & workspace state
   readonly activeSector = signal<OrbSectorId>('idle');
   readonly isThinking = signal(false);
   readonly isSubmitting = signal(false);
 
-  // Logger staging state
   readonly draft = signal<DraftTrade>(createEmptyDraftTrade());
   readonly activeField = signal<TradeFieldName | null>(null);
   readonly lastUpdatedFields = signal<TradeFieldName[]>([]);
@@ -284,7 +307,6 @@ export class AgentStateService implements OnDestroy {
   readonly pendingSlCheck = signal<PendingSlCheck | null>(null);
   readonly pendingDateMonthDay = signal<PendingDateMonthDay | null>(null);
 
-  // Overlays, live prompts & single-task history
   readonly agentPrompt = signal('');
   readonly agentBubble = signal<string | null>(null);
   readonly pendingSearchQuery = signal<string | null>(null);
@@ -293,7 +315,6 @@ export class AgentStateService implements OnDestroy {
   readonly analytics = signal<AnalyticsPayload | null>(null);
   readonly taskLog = signal<TaskLogEntry[]>([]);
 
-  // True-idle & tab-return check-in state (exponential backoff + soft fade)
   readonly checkInMessage = signal<string | null>(null);
   readonly checkInVisible = signal(false);
   readonly checkInAttempt = signal(0);
@@ -331,6 +352,7 @@ export class AgentStateService implements OnDestroy {
   readonly readyToCommit = computed(
     () =>
       this.missingCount() === 0 &&
+      this.draft().outcome !== null &&
       this.pendingSlCheck() === null &&
       this.pendingDateMonthDay() === null,
   );
@@ -349,8 +371,8 @@ export class AgentStateService implements OnDestroy {
   private tabReturnTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private voice: VoiceService) {
-    this.transcriptSub = this.voice.finalTranscript$.subscribe((transcript) => {
-      void this.handleSpokenTranscript(transcript);
+    this.transcriptSub = this.voice.finalTranscript$.subscribe((utterance) => {
+      void this.handleSpokenUtterance(utterance);
     });
 
     if (typeof document !== 'undefined') {
@@ -394,6 +416,7 @@ export class AgentStateService implements OnDestroy {
     this.isThinking.set(false);
 
     if (sector === 'idle') {
+      this.voice.setInterimFlushMs(950);
       this.agentPrompt.set('');
       this.resetIdleCheckInLadder();
     } else if (sector === 'fetcher') {
@@ -424,15 +447,16 @@ export class AgentStateService implements OnDestroy {
       this.pendingSlCheck.set(null);
       this.pendingDateMonthDay.set(null);
       this.isInterruptCorrection.set(true);
+      this.voice.setInterimFlushMs(950);
       this.voice.stopAll(true);
 
       const lastFilled = this.lastUpdatedFields()[0] ?? null;
       const target = this.activeField() ?? lastFilled;
-      if (target) {
+      if (target && target !== 'outcome') {
         this.activeField.set(target);
       }
 
-      const label = target ? (this.getStepConfig(target)?.label ?? target) : 'draft';
+      const label = target ? FIELD_LABELS[target] : 'draft';
       this.pushLog('interrupted', `Interrupted — ready to update ${label}`);
       this.agentPrompt.set(
         target
@@ -453,6 +477,7 @@ export class AgentStateService implements OnDestroy {
     this.isWaiting.set(false);
     this.pendingSlCheck.set(null);
     this.pendingDateMonthDay.set(null);
+    this.voice.setInterimFlushMs(950);
     this.voice.stopAll(this.voice.unlocked());
 
     if (this.activeSector() === 'logger') {
@@ -480,19 +505,28 @@ export class AgentStateService implements OnDestroy {
     this.isSubmitting.set(true);
     this.pushLog('step', 'Staging trade locally (Flask/Neon not connected yet)...');
 
-    const committed = { ...this.draft(), saved_at: new Date().toISOString() };
+    const d = this.draft();
+    const derivedOutcome: TradeOutcome =
+      d.outcome ?? (d.effective_points !== null && d.effective_points > 0 ? 'WIN' : 'LOSS');
+    const committed = {
+      ...d,
+      outcome: derivedOutcome,
+      saved_at: new Date().toISOString(),
+    };
+
     await this.delay(650);
     this.saveDraftLocally(committed);
 
     this.isSubmitting.set(false);
     this.pushLog(
       'step',
-      `Saved locally: ${committed.instrument} ${committed.direction} (${committed.effective_points} pts)`,
+      `Saved locally: ${committed.instrument} ${committed.direction} (${committed.effective_points} pts, ${committed.outcome})`,
     );
     await this.speakAndLog('Saved locally. Connect Flask to post to Neon.');
 
     this.resetLoggerState();
     this.activeSector.set('idle');
+    this.voice.setInterimFlushMs(950);
     this.agentPrompt.set('');
     this.resetIdleCheckInLadder();
   }
@@ -693,30 +727,32 @@ export class AgentStateService implements OnDestroy {
   // Voice Routing & Guided Logger State Machine
   // ---------------------------------------------------------------------------
 
-  private async handleSpokenTranscript(transcript: string): Promise<void> {
+  private async handleSpokenUtterance(utterance: VoiceUtterance): Promise<void> {
     if (this.isThinking() || this.isSubmitting()) return;
-    const clean = transcript.trim();
+
+    const clean = utterance.primary.trim();
     if (!clean) return;
+    const alts = utterance.alternatives.length ? utterance.alternatives : [clean];
 
     const wasCheckInActive = this.checkInVisible();
     this.dismissCheckIn();
 
     // 1. Pending Google search voice confirmation
     if (this.pendingSearchQuery()) {
-      const yn = this.parseBoolean(clean);
-      if (yn === true || /\b(search|go ahead|open)\b/i.test(clean)) {
+      const yn = this.tryAlts(alts, (t) => this.parseBoolean(t));
+      if (yn === true || this.anyAltMatches(alts, /\b(search|go ahead|open)\b/i)) {
         this.confirmGoogleSearch();
-      } else if (yn === false || EXIT_TO_IDLE_PATTERN.test(clean)) {
+      } else if (yn === false || this.anyAltMatches(alts, EXIT_TO_IDLE_PATTERN)) {
         this.dismissGoogleSearch();
       }
       return;
     }
 
-    // 2. Natural exit / return-to-idle (never fires if user has edit intent like "change exit price")
+    // 2. Natural exit / return-to-idle (never fires if user has edit intent)
     if (
       this.activeSector() !== 'idle' &&
-      !MIDFLOW_EDIT_INTENT_PATTERN.test(clean) &&
-      EXIT_TO_IDLE_PATTERN.test(clean)
+      !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
+      this.anyAltMatches(alts, EXIT_TO_IDLE_PATTERN)
     ) {
       await this.returnToIdleByVoice();
       return;
@@ -724,23 +760,22 @@ export class AgentStateService implements OnDestroy {
 
     // 3. Idle home screen — listen for trigger keywords
     if (this.activeSector() === 'idle') {
-      if (LOG_TRIGGER_PATTERN.test(clean)) {
+      if (this.anyAltMatches(alts, LOG_TRIGGER_PATTERN)) {
         this.startGuidedLogger();
         return;
       }
-      if (/\b(log(\s+trade|\s+entry)?|new\s+(trade|entry))\b/i.test(clean)) {
-        this.startGuidedLogger();
-        return;
-      }
-      if (/\b(fetch|records?|inspector)\b/i.test(clean)) {
+      if (this.anyAltMatches(alts, /\b(fetch|records?|inspector)\b/i)) {
         this.setSector('fetcher');
         return;
       }
-      if (/\b(analytics?|stats?|equity|expectancy)\b/i.test(clean)) {
+      if (this.anyAltMatches(alts, /\b(analytics?|stats?|equity|expectancy)\b/i)) {
         this.setSector('analytics');
         return;
       }
-      if (wasCheckInActive && /\b(no|nothing|not\s+now|all\s+good|i'?m\s+good)\b/i.test(clean)) {
+      if (
+        wasCheckInActive &&
+        this.anyAltMatches(alts, /\b(no|nothing|not\s+now|all\s+good|i'?m\s+good)\b/i)
+      ) {
         await this.voice.speak('Got it. I will stay quiet.');
         this.resetIdleCheckInLadder();
         return;
@@ -751,7 +786,7 @@ export class AgentStateService implements OnDestroy {
 
     // 4. Active guided Logger flow
     if (this.activeSector() === 'logger') {
-      await this.handleLoggerUtterance(clean);
+      await this.handleLoggerUtterance(clean, alts);
     }
   }
 
@@ -763,37 +798,37 @@ export class AgentStateService implements OnDestroy {
     this.pendingSearchQuery.set(null);
     this.blockedSearchUrl.set(null);
     this.activeSector.set('idle');
+    this.voice.setInterimFlushMs(950);
     this.agentPrompt.set('');
     await this.voice.speak('Back to idle.');
     this.resetIdleCheckInLadder();
   }
 
-  private async handleLoggerUtterance(transcript: string): Promise<void> {
+  private async handleLoggerUtterance(transcript: string, alts: string[]): Promise<void> {
     this.pushLog('heard', transcript);
 
-    // Pure wait / pause intent (skip if user said "wait, change entry price" or "wait, start over")
+    // Wait / pause intent
     if (
-      WAIT_INTENT_PATTERN.test(transcript) &&
-      !MIDFLOW_EDIT_INTENT_PATTERN.test(transcript) &&
-      !RESTART_PATTERN.test(transcript)
+      this.anyAltMatches(alts, WAIT_INTENT_PATTERN) &&
+      !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
+      !this.anyAltMatches(alts, RESTART_PATTERN)
     ) {
       this.isWaiting.set(true);
-      const reply = this.pickRandomWaitReply();
-      await this.speakAndLog(reply);
+      await this.speakAndLog(this.pickRandomWaitReply());
       return;
     }
 
-    // If returning from a wait with a readiness cue ("okay", "ready", "continue"), re-ask current prompt
+    // Resuming from wait
     if (this.isWaiting()) {
       this.isWaiting.set(false);
-      if (RESUME_FROM_WAIT_PATTERN.test(transcript)) {
+      if (this.anyAltMatches(alts, RESUME_FROM_WAIT_PATTERN)) {
         await this.repromptCurrentState();
         return;
       }
     }
 
-    // Undo support right after a Space correction
-    if (/\b(undo|revert)\b/i.test(transcript) && this.previousDraftSnapshot) {
+    // Undo after Space correction
+    if (this.anyAltMatches(alts, /\b(undo|revert)\b/i) && this.previousDraftSnapshot) {
       this.draft.set({ ...this.previousDraftSnapshot });
       this.previousDraftSnapshot = null;
       this.isInterruptCorrection.set(false);
@@ -805,36 +840,36 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // Explicit restart mid-form
-    if (RESTART_PATTERN.test(transcript)) {
+    // Explicit restart
+    if (this.anyAltMatches(alts, RESTART_PATTERN)) {
       this.startGuidedLogger();
       return;
     }
 
-    // Pending year prompt for a month+day date (e.g., "May 20" -> "2025")
+    // Pending year prompt for a month+day date
     if (this.pendingDateMonthDay()) {
-      await this.handlePendingYearResponse(transcript);
+      await this.handlePendingYearResponse(alts);
       return;
     }
 
     // Pending >200-point SL confirmation prompt
     if (this.pendingSlCheck()) {
-      await this.handleSlValidationResponse(transcript);
+      await this.handleSlValidationResponse(alts);
       return;
     }
 
     // Review phase OR Space surgical-correction mode
     if (this.isReviewing() || this.isInterruptCorrection()) {
-      const decision = await this.evaluateReviewOrCorrection(transcript);
+      const decision = await this.evaluateReviewOrCorrection(transcript, alts);
       await this.executeReviewDecision(decision);
       return;
     }
 
-    // Allow changing any previously entered field (e.g. "change entry price") amidst other fields
-    if (MIDFLOW_EDIT_INTENT_PATTERN.test(transcript)) {
-      const targetField = this.detectNamedField(transcript);
+    // Mid-flow field edit ("change entry price")
+    if (this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN)) {
+      const targetField = this.tryAlts(alts, (t) => this.detectNamedField(t));
       if (targetField) {
-        await this.handleMidflowFieldChange(targetField, transcript);
+        await this.handleMidflowFieldChange(targetField, alts);
         return;
       }
     }
@@ -846,7 +881,7 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    await this.captureFieldValue(currentField, transcript);
+    await this.captureFieldValue(currentField, alts);
   }
 
   private async repromptCurrentState(): Promise<void> {
@@ -884,12 +919,11 @@ export class AgentStateService implements OnDestroy {
   // Pending Year & Big-SL Validation Handlers
   // ---------------------------------------------------------------------------
 
-  private async handlePendingYearResponse(transcript: string): Promise<void> {
+  private async handlePendingYearResponse(alts: string[]): Promise<void> {
     const pending = this.pendingDateMonthDay();
     if (!pending) return;
 
-    // Allow the user to replace the whole date instead (e.g. "actually today")
-    const fullCheck = this.parseDateInput(transcript);
+    const fullCheck = this.parseDateFromAlts(alts);
     if (fullCheck.status === 'complete') {
       this.pendingDateMonthDay.set(null);
       this.patchSingleField('trade_date', fullCheck.iso);
@@ -898,8 +932,8 @@ export class AgentStateService implements OnDestroy {
     }
 
     this.isThinking.set(true);
-    await this.delay(260);
-    const year = this.parseYearInput(transcript);
+    await this.delay(240);
+    const year = this.tryAlts(alts, (t) => this.parseYearInput(t));
     this.isThinking.set(false);
 
     if (year === null) {
@@ -919,19 +953,22 @@ export class AgentStateService implements OnDestroy {
     await this.resumeLoggerFlow();
   }
 
-  private async handleSlValidationResponse(transcript: string): Promise<void> {
+  private async handleSlValidationResponse(alts: string[]): Promise<void> {
     const pending = this.pendingSlCheck();
     if (!pending) return;
 
-    const namedField = this.detectNamedField(transcript);
+    const namedField = this.tryAlts(alts, (t) => this.detectNamedField(t));
     if (namedField === 'entry_price' || namedField === 'stoploss') {
       this.pendingSlCheck.set(null);
-      await this.handleMidflowFieldChange(namedField, transcript);
+      await this.handleMidflowFieldChange(namedField, alts);
       return;
     }
 
-    const yn = this.parseBoolean(transcript);
-    if (yn === false || /\b(re[\s-]?enter|wrong|mistake|change\s+both)\b/i.test(transcript)) {
+    const yn = this.tryAlts(alts, (t) => this.parseBoolean(t));
+    if (
+      yn === false ||
+      this.anyAltMatches(alts, /\b(re[\s-]?enter|wrong|mistake|change\s+both)\b/i)
+    ) {
       this.pendingSlCheck.set(null);
       this.draft.update((curr) => ({
         ...curr,
@@ -948,12 +985,13 @@ export class AgentStateService implements OnDestroy {
       }));
       this.autoFilledFromSlHit = false;
       this.activeField.set('entry_price');
+      this.voice.setInterimFlushMs(1100);
       this.pushLog('step', `Cleared entry & SL (${pending.distance} pts > ${MAX_SL_POINTS})`);
       await this.speakAndLog("Okay, let's re-enter entry and stop loss. Entry price?");
       return;
     }
 
-    if (yn === true || /\b(sure|confirm|keep\s+it|proceed)\b/i.test(transcript)) {
+    if (yn === true || this.anyAltMatches(alts, /\b(sure|confirm|keep\s+it|proceed)\b/i)) {
       this.pendingSlCheck.set(null);
       this.pushLog('step', `Confirmed ${pending.distance} pts stop loss`);
       await this.resumeLoggerFlow();
@@ -964,17 +1002,28 @@ export class AgentStateService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Field Capture, SL-Hit Auto-Fill & Price Validations
+  // Field Capture, SL-Hit Auto-Fill & Price/Outcome Validations
   // ---------------------------------------------------------------------------
 
-  private async handleMidflowFieldChange(field: TradeFieldName, transcript: string): Promise<void> {
-    if (field === 'exit_price' && this.isSlHitUtterance(transcript, true)) {
+  private async handleMidflowFieldChange(field: TradeFieldName, alts: string[]): Promise<void> {
+    // Outcome is auto-calculated from effective_points — redirect cleanly
+    if (field === 'outcome') {
+      this.isReviewing.set(false);
+      this.activeField.set('effective_points');
+      this.voice.setInterimFlushMs(650);
+      await this.speakAndLog(
+        'Outcome is calculated automatically from effective points. New effective points?',
+      );
+      return;
+    }
+
+    if (field === 'exit_price' && this.isSlHitAlts(alts, true)) {
       await this.applyExitSlHit();
       return;
     }
 
     if (field === 'trade_date') {
-      const dateRes = this.parseDateInput(transcript);
+      const dateRes = this.parseDateFromAlts(alts);
       if (dateRes.status === 'complete') {
         this.patchSingleField('trade_date', dateRes.iso);
         await this.speakAndLog(`Date updated to ${dateRes.iso}.`);
@@ -983,6 +1032,7 @@ export class AgentStateService implements OnDestroy {
       }
       if (dateRes.status === 'needs_year') {
         this.activeField.set('trade_date');
+        this.voice.setInterimFlushMs(850);
         this.pendingDateMonthDay.set({
           month: dateRes.month,
           day: dateRes.day,
@@ -992,13 +1042,12 @@ export class AgentStateService implements OnDestroy {
         return;
       }
     } else {
-      const parsed = await this.parseFieldValue(field, transcript);
+      const parsed = await this.parseFieldValue(field, alts);
       if (parsed.valid) {
         const blocked = await this.commitFieldWithValidation(field, parsed.value);
         if (!blocked) {
-          const step = this.getStepConfig(field);
           await this.speakAndLog(
-            `${step?.label ?? field} updated to ${this.formatValue(parsed.value)}.`,
+            `${FIELD_LABELS[field]} updated to ${this.formatValue(parsed.value)}.`,
           );
           await this.resumeLoggerFlow();
         }
@@ -1008,16 +1057,15 @@ export class AgentStateService implements OnDestroy {
 
     this.isReviewing.set(false);
     this.activeField.set(field);
-    const step = this.getStepConfig(field);
-    await this.speakAndLog(`New ${step?.label.toLowerCase() ?? field}?`);
+    this.tuneFlushForField(field);
+    await this.speakAndLog(`New ${FIELD_LABELS[field].toLowerCase()}?`);
   }
 
-  private async captureFieldValue(field: TradeFieldName, transcript: string): Promise<void> {
-    // 1. Date field: support partial month+day -> ask for year
+  private async captureFieldValue(field: TradeFieldName, alts: string[]): Promise<void> {
     if (field === 'trade_date') {
       this.isThinking.set(true);
-      await this.delay(300);
-      const dateRes = this.parseDateInput(transcript);
+      await this.delay(240);
+      const dateRes = this.parseDateFromAlts(alts);
       this.isThinking.set(false);
 
       if (dateRes.status === 'complete') {
@@ -1026,6 +1074,7 @@ export class AgentStateService implements OnDestroy {
         return;
       }
       if (dateRes.status === 'needs_year') {
+        this.voice.setInterimFlushMs(850);
         this.pendingDateMonthDay.set({
           month: dateRes.month,
           day: dateRes.day,
@@ -1038,13 +1087,12 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // 2. Exit price: context-aware SL-hit detection ("hit", "SL hit", "essel hit", "stopped out")
-    if (field === 'exit_price' && this.isSlHitUtterance(transcript, false)) {
+    if (field === 'exit_price' && this.isSlHitAlts(alts, false)) {
       await this.applyExitSlHit();
       return;
     }
 
-    const parsed = await this.parseFieldValue(field, transcript);
+    const parsed = await this.parseFieldValue(field, alts);
     if (!parsed.valid) {
       const step = this.getStepConfig(field);
       await this.speakAndLog(
@@ -1059,13 +1107,6 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  /**
-   * When SL is hit:
-   * - exit_price = stoploss
-   * - effective_points = SL - entry (LONG) or entry - SL (SHORT)
-   * - reached_1_to_2 = false
-   * - outcome = 'LOSS'
-   */
   private async applyExitSlHit(): Promise<void> {
     const d = this.draft();
     if (d.entry_price === null || d.stoploss === null) {
@@ -1074,26 +1115,28 @@ export class AgentStateService implements OnDestroy {
     }
 
     const effectivePts = this.computeSlHitEffectivePoints(d.direction, d.entry_price, d.stoploss);
+    const outcome: TradeOutcome = effectivePts > 0 ? 'WIN' : 'LOSS';
 
     this.draft.update((curr) => ({
       ...curr,
       exit_price: d.stoploss,
       reached_1_to_2: false,
       effective_points: effectivePts,
-      outcome: 'LOSS',
+      outcome,
     }));
     this.autoFilledFromSlHit = true;
     this.flashUpdatedFields(['exit_price', 'reached_1_to_2', 'effective_points', 'outcome']);
     this.pushLog(
       'step',
-      `SL hit → Exit: ${d.stoploss}, Points: ${effectivePts}, 1:2: No, Outcome: LOSS`,
+      `SL hit → Exit: ${d.stoploss}, Points: ${effectivePts}, 1:2: No, Outcome: ${outcome}`,
     );
 
     if (this.missingCount() === 0) {
       this.activeField.set(null);
       this.isReviewing.set(true);
+      this.voice.setInterimFlushMs(950);
       await this.speakAndLog(
-        `Stop loss hit. Effective points ${effectivePts}, loss, 1 is to 2 not achieved. Anything to change, or should I post it?`,
+        `Stop loss hit. Effective points ${effectivePts}, ${outcome.toLowerCase()}, 1 is to 2 not achieved. Anything to change, or should I post it?`,
       );
       return;
     }
@@ -1118,12 +1161,6 @@ export class AgentStateService implements OnDestroy {
     return null;
   }
 
-  /**
-   * Explicit numeric exit price leniency:
-   * - Allows any profit, breakeven, early manual exit, or up to 10 pts slippage past SL
-   * - LONG:  rejects exit < sl - 10 (more than 10 pts down from SL)
-   * - SHORT: rejects exit > sl + 10 (more than 10 pts up from SL)
-   */
   private getExplicitExitError(
     direction: TradeDirection | null,
     sl: number | null,
@@ -1134,11 +1171,9 @@ export class AgentStateService implements OnDestroy {
     if (direction === 'LONG' && exit < sl - EXIT_SL_LENIENCY_POINTS) {
       return `For a long trade, exit price cannot be more than ${EXIT_SL_LENIENCY_POINTS} points below stop loss ${sl}.`;
     }
-
     if (direction === 'SHORT' && exit > sl + EXIT_SL_LENIENCY_POINTS) {
       return `For a short trade, exit price cannot be more than ${EXIT_SL_LENIENCY_POINTS} points above stop loss ${sl}.`;
     }
-
     return null;
   }
 
@@ -1148,7 +1183,7 @@ export class AgentStateService implements OnDestroy {
   ): Promise<boolean> {
     const d = this.draft();
 
-    // 1. Directional SL validation when entering stop loss
+    // 1. Directional SL validation
     if (field === 'stoploss' && typeof value === 'number' && d.entry_price !== null) {
       const err = this.getDirectionalSlError(d.direction, d.entry_price, value);
       if (err) {
@@ -1158,7 +1193,7 @@ export class AgentStateService implements OnDestroy {
       }
     }
 
-    // 2. Explicit Exit Price validation (SL leniency only; never auto-calculates effective_points)
+    // 2. Explicit exit price leniency validation
     if (field === 'exit_price' && typeof value === 'number') {
       const err = this.getExplicitExitError(d.direction, d.stoploss, value);
       if (err) {
@@ -1178,14 +1213,43 @@ export class AgentStateService implements OnDestroy {
       }
     }
 
-    if (field === 'effective_points' || field === 'outcome' || field === 'reached_1_to_2') {
+    // 3. Effective points -> strictly non-zero, auto-derives WIN (positive) or LOSS (negative)
+    if (field === 'effective_points' && typeof value === 'number') {
+      if (value === 0) {
+        this.activeField.set('effective_points');
+        await this.speakAndLog(
+          'Effective points must be positive for a win or negative for a loss. Effective points?',
+        );
+        return true;
+      }
+
+      this.autoFilledFromSlHit = false;
+      const derivedOutcome: TradeOutcome = value > 0 ? 'WIN' : 'LOSS';
+      const prevPts = this.draft().effective_points;
+
+      this.draft.update((curr) => ({
+        ...curr,
+        effective_points: value,
+        outcome: derivedOutcome,
+      }));
+      this.flashUpdatedFields(['effective_points', 'outcome']);
+
+      if (prevPts !== null && prevPts !== value) {
+        this.pushLog('diff', `Points: ${prevPts} → ${value} (${derivedOutcome})`);
+      } else {
+        this.pushLog('step', `Points: ${value} → Outcome: ${derivedOutcome}`);
+      }
+      return false;
+    }
+
+    if (field === 'reached_1_to_2') {
       this.autoFilledFromSlHit = false;
     }
 
     this.patchSingleField(field, value);
     const updated = this.draft();
 
-    // 3. If entry or direction changed and invalidated an existing SL, clear SL cleanly
+    // 4. If entry or direction changed and invalidated an existing SL, clear SL cleanly
     if (
       (field === 'entry_price' || field === 'direction') &&
       updated.entry_price !== null &&
@@ -1211,13 +1275,14 @@ export class AgentStateService implements OnDestroy {
         }));
         this.autoFilledFromSlHit = false;
         this.activeField.set('stoploss');
+        this.tuneFlushForField('stoploss');
         this.pushLog('step', `Cleared invalid SL (${slErr})`);
         await this.speakAndLog(`${slErr} New stop loss?`);
         return true;
       }
     }
 
-    // 4. If SL or direction changed and invalidated a manual exit_price, clear exit cleanly
+    // 5. If SL or direction changed and invalidated a manual exit_price, clear exit cleanly
     if (
       !this.autoFilledFromSlHit &&
       (field === 'stoploss' || field === 'direction') &&
@@ -1231,13 +1296,14 @@ export class AgentStateService implements OnDestroy {
       if (exitErr) {
         this.draft.update((curr) => ({ ...curr, exit_price: null }));
         this.activeField.set('exit_price');
+        this.tuneFlushForField('exit_price');
         this.pushLog('step', `Cleared invalid exit (${exitErr})`);
         await this.speakAndLog(`${exitErr} New exit price?`);
         return true;
       }
     }
 
-    // Keep SL-hit auto-calculation in sync if entry, SL, or direction was edited cleanly
+    // Keep SL-hit auto-calculation in sync if entry, SL, or direction changed cleanly
     if (
       this.autoFilledFromSlHit &&
       (field === 'entry_price' || field === 'stoploss' || field === 'direction') &&
@@ -1254,11 +1320,11 @@ export class AgentStateService implements OnDestroy {
         exit_price: updated.stoploss,
         effective_points: recalc,
         reached_1_to_2: false,
-        outcome: 'LOSS',
+        outcome: recalc > 0 ? 'WIN' : 'LOSS',
       }));
     }
 
-    // 5. 200-point SL guardrail
+    // 6. 200-point SL guardrail
     if (
       (field === 'stoploss' || field === 'entry_price') &&
       updated.entry_price !== null &&
@@ -1272,6 +1338,7 @@ export class AgentStateService implements OnDestroy {
           distance,
         });
         this.activeField.set('stoploss');
+        this.voice.setInterimFlushMs(500);
         this.pushLog('step', `Warning: SL distance is ${distance} pts (> ${MAX_SL_POINTS})`);
         await this.speakAndLog("That's a big stop loss, are you sure about that?");
         return true;
@@ -1299,11 +1366,13 @@ export class AgentStateService implements OnDestroy {
 
       case 'FOCUS_FIELD':
         if (decision.focus_field) {
+          const target: TradeFieldName =
+            decision.focus_field === 'outcome' ? 'effective_points' : decision.focus_field;
           this.isReviewing.set(false);
-          this.activeField.set(decision.focus_field);
-          const step = this.getStepConfig(decision.focus_field);
+          this.activeField.set(target);
+          this.tuneFlushForField(target);
           await this.speakAndLog(
-            decision.spoken_reply || `New ${step?.label.toLowerCase() ?? decision.focus_field}?`,
+            decision.spoken_reply || `New ${FIELD_LABELS[target].toLowerCase()}?`,
           );
           return;
         }
@@ -1358,20 +1427,26 @@ export class AgentStateService implements OnDestroy {
     }
 
     this.activeField.set(nextField);
+    this.tuneFlushForField(nextField);
     const step = this.getStepConfig(nextField);
     if (step) {
-      const flushMs =
-        step.parser === 'boolean' ||
-        step.parser === 'instrument' ||
-        step.parser === 'direction' ||
-        step.parser === 'outcome'
-          ? 550
-          : step.parser === 'signed_number'
-            ? 800
-            : 1150;
-      this.voice.setInterimFlushMs(flushMs);
       await this.speakAndLog(step.prompt);
     }
+  }
+
+  private tuneFlushForField(field: TradeFieldName): void {
+    const step = this.getStepConfig(field);
+    if (!step) {
+      this.voice.setInterimFlushMs(950);
+      return;
+    }
+    const flushMs =
+      step.parser === 'boolean' || step.parser === 'instrument' || step.parser === 'direction'
+        ? 380
+        : step.parser === 'signed_number'
+          ? 650
+          : 1100;
+    this.voice.setInterimFlushMs(flushMs);
   }
 
   private patchSingleField(field: TradeFieldName, value: DraftTrade[TradeFieldName]): void {
@@ -1379,7 +1454,7 @@ export class AgentStateService implements OnDestroy {
     this.draft.set({ ...this.draft(), [field]: value });
     this.flashUpdatedFields([field]);
 
-    const label = this.getStepConfig(field)?.label ?? field;
+    const label = FIELD_LABELS[field];
     if (prev !== null && prev !== value) {
       this.pushLog('diff', `${label}: ${this.formatValue(prev)} → ${this.formatValue(value)}`);
     } else {
@@ -1397,24 +1472,34 @@ export class AgentStateService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Parsers (Local + Step 6 Gemini Flash-Lite Boundaries)
+  // Parsers (Evaluating All Chrome Speech Alternatives)
   // ---------------------------------------------------------------------------
 
-  private isSlHitUtterance(transcript: string, strictMode: boolean): boolean {
-    if (STRICT_SL_HIT_PATTERN.test(transcript)) {
+  private anyAltMatches(alts: string[], pattern: RegExp): boolean {
+    return alts.some((t) => pattern.test(t));
+  }
+
+  private tryAlts<T>(alts: string[], fn: (text: string) => T | null): T | null {
+    for (const alt of alts) {
+      const res = fn(alt);
+      if (res !== null) return res;
+    }
+    return null;
+  }
+
+  private isSlHitAlts(alts: string[], strictMode: boolean): boolean {
+    if (this.anyAltMatches(alts, STRICT_SL_HIT_PATTERN)) {
       return true;
     }
-    if (strictMode) {
-      return false;
-    }
-    // On exit_price, any non-numeric utterance with "hit" / "stopped" / phonetic SL -> SL hit
-    const hasNumber = this.parseSpokenDigitsLocalFallback(transcript) !== null;
-    return !hasNumber && EXIT_FIELD_SL_HIT_PATTERN.test(transcript);
+    if (strictMode) return false;
+
+    const hasNumber = this.tryAlts(alts, (t) => this.parseSpokenDigitsLocalFallback(t)) !== null;
+    return !hasNumber && this.anyAltMatches(alts, EXIT_FIELD_SL_HIT_PATTERN);
   }
 
   private async parseFieldValue(
     field: TradeFieldName,
-    transcript: string,
+    alts: string[],
   ): Promise<{
     valid: boolean;
     value: DraftTrade[TradeFieldName];
@@ -1425,25 +1510,21 @@ export class AgentStateService implements OnDestroy {
 
     switch (step.parser) {
       case 'instrument': {
-        const val = this.parseInstrument(transcript);
+        const val = this.tryAlts(alts, (t) => this.parseInstrument(t));
         return { valid: val !== null, value: val };
       }
       case 'direction': {
-        const val = this.parseDirection(transcript);
+        const val = this.tryAlts(alts, (t) => this.parseDirection(t));
         return { valid: val !== null, value: val };
       }
       case 'boolean': {
-        const val = this.parseBoolean(transcript);
-        return { valid: val !== null, value: val };
-      }
-      case 'outcome': {
-        const val = this.parseOutcome(transcript);
+        const val = this.tryAlts(alts, (t) => this.parseBoolean(t));
         return { valid: val !== null, value: val };
       }
       case 'date': {
         this.isThinking.set(true);
-        await this.delay(300);
-        const res = this.parseDateInput(transcript);
+        await this.delay(240);
+        const res = this.parseDateFromAlts(alts);
         this.isThinking.set(false);
         return res.status === 'complete'
           ? { valid: true, value: res.iso }
@@ -1452,8 +1533,8 @@ export class AgentStateService implements OnDestroy {
       case 'price':
       case 'signed_number': {
         this.isThinking.set(true);
-        await this.delay(300);
-        const num = this.parseSpokenDigitsLocalFallback(transcript);
+        await this.delay(240);
+        const num = this.tryAlts(alts, (t) => this.parseSpokenDigitsLocalFallback(t));
         this.isThinking.set(false);
         if (num === null) return { valid: false, value: null };
         if (step.parser === 'price' && num <= 0) {
@@ -1468,35 +1549,49 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  private async evaluateReviewOrCorrection(transcript: string): Promise<LoggerReviewDecision> {
+  private async evaluateReviewOrCorrection(
+    transcript: string,
+    alts: string[],
+  ): Promise<LoggerReviewDecision> {
     this.isThinking.set(true);
-    await this.delay(320);
+    await this.delay(280);
 
     try {
-      if (RESTART_PATTERN.test(transcript)) {
+      if (this.anyAltMatches(alts, RESTART_PATTERN)) {
         return { action: 'RESTART', spoken_reply: 'Starting over.' };
       }
-      if (!MIDFLOW_EDIT_INTENT_PATTERN.test(transcript) && EXIT_TO_IDLE_PATTERN.test(transcript)) {
+      if (
+        !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
+        this.anyAltMatches(alts, EXIT_TO_IDLE_PATTERN)
+      ) {
         return { action: 'CANCEL', spoken_reply: 'Back to idle.' };
       }
       if (
         this.isReviewing() &&
-        COMMIT_CONFIRM_PATTERN.test(transcript) &&
-        !MIDFLOW_EDIT_INTENT_PATTERN.test(transcript) &&
-        !/\b(no|nope|not\s+yet|wrong)\b/i.test(transcript)
+        this.anyAltMatches(alts, COMMIT_CONFIRM_PATTERN) &&
+        !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
+        !this.anyAltMatches(alts, /\b(no|nope|not\s+yet|wrong)\b/i)
       ) {
         return { action: 'COMMIT', spoken_reply: 'Saving trade.' };
       }
 
-      const namedField = this.detectNamedField(transcript);
+      const namedField = this.tryAlts(alts, (t) => this.detectNamedField(t));
       if (namedField) {
-        if (namedField === 'exit_price' && this.isSlHitUtterance(transcript, true)) {
+        if (namedField === 'outcome') {
+          return {
+            action: 'FOCUS_FIELD',
+            focus_field: 'effective_points',
+            spoken_reply: 'Outcome follows effective points. New effective points?',
+          };
+        }
+
+        if (namedField === 'exit_price' && this.isSlHitAlts(alts, true)) {
           await this.applyExitSlHit();
           return { action: 'UNCLEAR', spoken_reply: '' };
         }
 
         if (namedField === 'trade_date') {
-          const dateRes = this.parseDateInput(transcript);
+          const dateRes = this.parseDateFromAlts(alts);
           if (dateRes.status === 'complete') {
             return {
               action: 'PATCH_FIELDS',
@@ -1507,6 +1602,7 @@ export class AgentStateService implements OnDestroy {
           if (dateRes.status === 'needs_year') {
             this.isReviewing.set(false);
             this.activeField.set('trade_date');
+            this.voice.setInterimFlushMs(850);
             this.pendingDateMonthDay.set({
               month: dateRes.month,
               day: dateRes.day,
@@ -1524,40 +1620,37 @@ export class AgentStateService implements OnDestroy {
           };
         }
 
-        const parsed = await this.parseFieldValue(namedField, transcript);
-        const step = this.getStepConfig(namedField);
+        const parsed = await this.parseFieldValue(namedField, alts);
         if (parsed.valid) {
           return {
             action: 'PATCH_FIELDS',
             patch: { [namedField]: parsed.value },
-            spoken_reply: `${step?.label ?? namedField} updated to ${this.formatValue(parsed.value)}.`,
+            spoken_reply: `${FIELD_LABELS[namedField]} updated to ${this.formatValue(parsed.value)}.`,
           };
         }
         return {
           action: 'FOCUS_FIELD',
           focus_field: namedField,
-          spoken_reply: `New ${step?.label.toLowerCase() ?? namedField}?`,
+          spoken_reply: `New ${FIELD_LABELS[namedField].toLowerCase()}?`,
         };
       }
 
-      // User expressed edit intent without naming a field yet ("I want to change something")
-      if (MIDFLOW_EDIT_INTENT_PATTERN.test(transcript)) {
+      if (this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN)) {
         return {
           action: 'UNCLEAR',
           spoken_reply: 'Sure — which field do you want to change?',
         };
       }
 
-      // Unnamed fix right after Space -> patch activeField directly
       const currentTarget = this.activeField() ?? this.lastUpdatedFields()[0] ?? null;
-      if (this.isInterruptCorrection() && currentTarget) {
-        if (currentTarget === 'exit_price' && this.isSlHitUtterance(transcript, false)) {
+      if (this.isInterruptCorrection() && currentTarget && currentTarget !== 'outcome') {
+        if (currentTarget === 'exit_price' && this.isSlHitAlts(alts, false)) {
           await this.applyExitSlHit();
           return { action: 'UNCLEAR', spoken_reply: '' };
         }
 
         if (currentTarget === 'trade_date') {
-          const dateRes = this.parseDateInput(transcript);
+          const dateRes = this.parseDateFromAlts(alts);
           if (dateRes.status === 'complete') {
             return {
               action: 'PATCH_FIELDS',
@@ -1567,6 +1660,7 @@ export class AgentStateService implements OnDestroy {
           }
           if (dateRes.status === 'needs_year') {
             this.activeField.set('trade_date');
+            this.voice.setInterimFlushMs(850);
             this.pendingDateMonthDay.set({
               month: dateRes.month,
               day: dateRes.day,
@@ -1579,13 +1673,12 @@ export class AgentStateService implements OnDestroy {
           }
         }
 
-        const parsed = await this.parseFieldValue(currentTarget, transcript);
+        const parsed = await this.parseFieldValue(currentTarget, alts);
         if (parsed.valid) {
-          const step = this.getStepConfig(currentTarget);
           return {
             action: 'PATCH_FIELDS',
             patch: { [currentTarget]: parsed.value },
-            spoken_reply: `${step?.label ?? currentTarget} updated to ${this.formatValue(parsed.value)}.`,
+            spoken_reply: `${FIELD_LABELS[currentTarget]} updated to ${this.formatValue(parsed.value)}.`,
           };
         }
       }
@@ -1599,13 +1692,16 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  /**
-   * Parses spoken dates:
-   * - "today", "yesterday", "day before yesterday"
-   * - "friday last week", "last week friday", "last friday", "this friday", "friday this week"
-   * - "20th may 20 25", "may 20th 2 0 2 5", "20th may this year", "may 20 last year" -> complete
-   * - "may 20", "may 20th", "20 may", "20th may" (no year) -> needs_year
-   */
+  private parseDateFromAlts(alts: string[]): DateParseResult {
+    let partial: DateParseResult | null = null;
+    for (const alt of alts) {
+      const res = this.parseDateInput(alt);
+      if (res.status === 'complete') return res;
+      if (res.status === 'needs_year' && !partial) partial = res;
+    }
+    return partial ?? { status: 'invalid' };
+  }
+
   private parseDateInput(text: string): DateParseResult {
     const lower = text.toLowerCase().trim();
     const now = new Date();
@@ -1624,20 +1720,17 @@ export class AgentStateService implements OnDestroy {
       return { status: 'complete', iso: this.toLocalIsoDate(y) };
     }
 
-    // Relative weekdays ("friday last week", "last week friday", "last friday", "this friday")
     const weekdayDate = this.parseRelativeWeekday(lower, now);
     if (weekdayDate) {
       return { status: 'complete', iso: weekdayDate };
     }
 
-    // Direct ISO format YYYY-MM-DD
     const isoMatch = lower.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
     if (isoMatch) {
       const iso = this.buildValidIsoDate(+isoMatch[1], +isoMatch[2], +isoMatch[3]);
       return iso ? { status: 'complete', iso } : { status: 'invalid' };
     }
 
-    // Strip punctuation/ordinals ("20th" -> "20") without touching trailing year words
     const cleaned = lower
       .replace(/,/g, ' ')
       .replace(/\bof\b/g, ' ')
@@ -1647,7 +1740,6 @@ export class AgentStateService implements OnDestroy {
 
     const dayTokenPattern = `(?:\\d{1,2}|${DAY_WORD_REGEX})`;
 
-    // Pattern 1: Month Day [trailing year phrase]
     const monthDayRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})\\s+(${dayTokenPattern})\\b`, 'i');
     const md = cleaned.match(monthDayRe);
     if (md && md.index !== undefined) {
@@ -1659,7 +1751,6 @@ export class AgentStateService implements OnDestroy {
       return this.finalizeMonthDayResult(monthInfo, day, explicitYear);
     }
 
-    // Pattern 2: Day Month [trailing year phrase]
     const dayMonthRe = new RegExp(`\\b(${dayTokenPattern})\\s+(${MONTH_NAMES_REGEX})\\b`, 'i');
     const dm = cleaned.match(dayMonthRe);
     if (dm && dm.index !== undefined) {
@@ -1675,9 +1766,8 @@ export class AgentStateService implements OnDestroy {
   }
 
   private parseRelativeWeekday(lower: string, now: Date): string | null {
-    const todayIsoDow = (now.getDay() + 6) % 7; // Mon=0 ... Sun=6
+    const todayIsoDow = (now.getDay() + 6) % 7;
 
-    // 1. "<weekday> last week" or "last week('s) <weekday>" -> previous Mon-Sun week
     const lastWeekAfter = lower.match(
       new RegExp(`\\b(${WEEKDAY_NAMES_REGEX})\\s+(?:of\\s+)?last\\s+week\\b`, 'i'),
     );
@@ -1692,7 +1782,6 @@ export class AgentStateService implements OnDestroy {
       return this.toLocalIsoDate(d);
     }
 
-    // 2. "<weekday> this week", "this week <weekday>", or "this <weekday>" -> current Mon-Sun week
     const thisWeekAfter = lower.match(
       new RegExp(`\\b(${WEEKDAY_NAMES_REGEX})\\s+(?:of\\s+)?this\\s+week\\b`, 'i'),
     );
@@ -1707,7 +1796,6 @@ export class AgentStateService implements OnDestroy {
       return this.toLocalIsoDate(d);
     }
 
-    // 3. "last <weekday>" -> most recent past occurrence strictly before today
     const lastDay = lower.match(new RegExp(`\\blast\\s+(${WEEKDAY_NAMES_REGEX})\\b`, 'i'));
     if (lastDay) {
       const targetJsDow = WEEKDAY_MAP[lastDay[1].toLowerCase()];
@@ -1728,6 +1816,29 @@ export class AgentStateService implements OnDestroy {
     return SPOKEN_DAY_WORDS[clean] ?? -1;
   }
 
+  private finalizeMonthDayResult(
+    monthInfo: { num: number; name: string } | undefined,
+    day: number,
+    explicitYear: number | null,
+  ): DateParseResult {
+    if (!monthInfo || day < 1 || day > 31) {
+      return { status: 'invalid' };
+    }
+    if (!this.buildValidIsoDate(2024, monthInfo.num, day)) {
+      return { status: 'invalid' };
+    }
+    if (explicitYear !== null) {
+      const iso = this.buildValidIsoDate(explicitYear, monthInfo.num, day);
+      return iso ? { status: 'complete', iso } : { status: 'invalid' };
+    }
+    return {
+      status: 'needs_year',
+      month: monthInfo.num,
+      day,
+      label: `${monthInfo.name} ${day}`,
+    };
+  }
+
   private parseYearInput(text: string): number | null {
     const lower = text.toLowerCase().trim();
     if (!lower) return null;
@@ -1738,11 +1849,9 @@ export class AgentStateService implements OnDestroy {
     if (/\b(last\s+year|previous\s+year)\b/.test(lower)) return nowYear - 1;
     if (/\bnext\s+year\b/.test(lower)) return nowYear + 1;
 
-    // Direct 4-digit year ("2025", "2026")
     const fourDigit = lower.match(/\b(19\d{2}|20\d{2})\b/);
     if (fourDigit) return Number.parseInt(fourDigit[1], 10);
 
-    // Spoken "twenty twenty five" or "two thousand (and) twenty five"
     const spokenTwenty = lower.match(
       /\b(?:twenty\s+twenty|two\s+thousand\s+(?:and\s+)?twenty)\s*(zero|one|two|three|four|five|six|seven|eight|nine|\d)?\b/,
     );
@@ -1753,7 +1862,6 @@ export class AgentStateService implements OnDestroy {
       return 2020 + last;
     }
 
-    // Handle mixed speech like "20 25", "2 0 2 5", "twenty 25", or "20 twenty five"
     const normalizedForDigits = lower
       .replace(
         /\btwenty[\s-]+(one|two|three|four|five|six|seven|eight|nine)\b/g,
@@ -1768,30 +1876,6 @@ export class AgentStateService implements OnDestroy {
     }
 
     return null;
-  }
-
-  private finalizeMonthDayResult(
-    monthInfo: { num: number; name: string } | undefined,
-    day: number,
-    explicitYear: number | null,
-  ): DateParseResult {
-    if (!monthInfo || day < 1 || day > 31) {
-      return { status: 'invalid' };
-    }
-    // Sanity check day against max possible days for that month (using leap year 2024)
-    if (!this.buildValidIsoDate(2024, monthInfo.num, day)) {
-      return { status: 'invalid' };
-    }
-    if (explicitYear !== null) {
-      const iso = this.buildValidIsoDate(explicitYear, monthInfo.num, day);
-      return iso ? { status: 'complete', iso } : { status: 'invalid' };
-    }
-    return {
-      status: 'needs_year',
-      month: monthInfo.num,
-      day,
-      label: `${monthInfo.name} ${day}`,
-    };
   }
 
   private buildValidIsoDate(year: number, month: number, day: number): string | null {
@@ -1820,16 +1904,9 @@ export class AgentStateService implements OnDestroy {
     return null;
   }
 
-  private parseOutcome(text: string): TradeOutcome | null {
-    if (/\b(win|won|profit)\b/i.test(text)) return 'WIN';
-    if (/\b(loss|lost|lose)\b/i.test(text)) return 'LOSS';
-    if (/\b(break\s*even|be|flat)\b/i.test(text)) return 'BE';
-    return null;
-  }
-
   private parseBoolean(text: string): boolean | null {
     if (
-      /\b(not\s+(achieved|reached)|didn'?t|did\s*not|no|know|nope|nah|na|nuh|false|none|negative)\b/i.test(
+      /\b(not\s+(achieved|reached)|didn'?t|did\s*not|no|know|nope|nah|naw|na|nuh|false|none|negative)\b/i.test(
         text,
       )
     ) {
@@ -1844,8 +1921,6 @@ export class AgentStateService implements OnDestroy {
   private parseSpokenDigitsLocalFallback(text: string): number | null {
     let s = text.toLowerCase().trim();
 
-    // Strip leading edit phrases ("change exit price to 43080" -> "43080")
-    // so the preposition "to" is never mistaken for the digit 2
     if (MIDFLOW_EDIT_INTENT_PATTERN.test(s) || this.detectNamedField(s) !== null) {
       s = s.replace(/^.*?\b(?:to|is|as)\s+/, '');
     }
@@ -1854,6 +1929,7 @@ export class AgentStateService implements OnDestroy {
 
     const digitLookup: Record<string, string> = {
       ...WORD_DIGITS,
+      ...SPOKEN_TEENS_AND_TENS,
       o: '0',
       won: '1',
       to: '2',
@@ -1864,6 +1940,11 @@ export class AgentStateService implements OnDestroy {
     };
 
     s = s
+      .replace(/[?!,;+]+/g, ' ')
+      .replace(
+        /\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-]+(one|two|three|four|five|six|seven|eight|nine)\b/g,
+        (_, tens, ones) => `${SPOKEN_TEENS_AND_TENS[tens][0]}${WORD_DIGITS[ones]}`,
+      )
       .replace(
         /\bdouble\s+(zero|oh|o|one|won|two|to|too|three|four|for|fore|five|six|seven|eight|ate|nine|\d)\b/g,
         (_, d) => `${d} ${d}`,
@@ -1872,18 +1953,17 @@ export class AgentStateService implements OnDestroy {
         /\btriple\s+(zero|oh|o|one|won|two|to|too|three|four|for|fore|five|six|seven|eight|ate|nine|\d)\b/g,
         (_, d) => `${d} ${d} ${d}`,
       )
-      .replace(/\b(point|dot)\b/g, '.')
-      .replace(/,/g, '');
+      .replace(/\b(point|dot)\b/g, '.');
 
     const tokens = s
       .split(/[\s-]+/)
       .map((tok) => digitLookup[tok] ?? tok)
-      .filter((tok) => /^[\d.]+$/.test(tok));
+      .filter((tok) => /^[\d.]+$/.test(tok) && tok !== '.');
 
     if (!tokens.length) return null;
 
-    const joined = tokens.join('');
-    if ((joined.match(/\./g) ?? []).length > 1) return null;
+    const joined = tokens.join('').replace(/\.$/, '');
+    if (!joined || (joined.match(/\./g) ?? []).length > 1) return null;
 
     const value = Number.parseFloat(joined);
     if (!Number.isFinite(value)) return null;

@@ -1,6 +1,6 @@
 export type Instrument = 'GER40' | 'US30';
 export type TradeDirection = 'LONG' | 'SHORT';
-export type TradeOutcome = 'WIN' | 'LOSS' | 'BE';
+export type TradeOutcome = 'WIN' | 'LOSS';
 
 export type TradeFieldName =
   | 'trade_date'
@@ -43,7 +43,7 @@ export interface DraftTrade {
 }
 
 export type LoggerFieldParser =
-  'date' | 'instrument' | 'direction' | 'price' | 'signed_number' | 'boolean' | 'outcome';
+  'date' | 'instrument' | 'direction' | 'price' | 'signed_number' | 'boolean';
 
 export interface LoggerStepConfig {
   field: TradeFieldName;
@@ -68,6 +68,7 @@ export interface AnalyticsPayload {
   equity_curve: EquityPoint[];
 }
 
+/** 8 spoken steps — outcome (WIN / LOSS) is auto-calculated from effective_points */
 export const LOGGER_STEPS: LoggerStepConfig[] = [
   {
     field: 'trade_date',
@@ -124,13 +125,6 @@ export const LOGGER_STEPS: LoggerStepConfig[] = [
     prompt: 'Effective points?',
     parser: 'signed_number',
     usesFlashNormalizer: true,
-  },
-  {
-    field: 'outcome',
-    label: 'Outcome',
-    prompt: 'Win, loss, or breakeven?',
-    parser: 'outcome',
-    usesFlashNormalizer: false,
   },
 ];
 

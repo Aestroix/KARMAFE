@@ -259,6 +259,10 @@
             {{ voice.lastError() }}
           } @else if (voice.interimTranscript()) {
             “{{ voice.interimTranscript() }}”
+          } @else if (voice.isSpeaking()) {
+            Speaking…
+          } @else if (!voice.isListening()) {
+            Starting mic…
           } @else if (state.activeSector() === 'idle') {
             Say “log” to start a trade entry
           } @else {

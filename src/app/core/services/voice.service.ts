@@ -1,6 +1,11 @@
 import { Injectable, NgZone, OnDestroy, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 
+export interface VoiceUtterance {
+  primary: string;
+  alternatives: string[];
+}
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
   confidence: number;
@@ -27,6 +32,7 @@ interface SpeechRecognitionErrorEventLike {
 interface SpeechRecognitionInstance {
   continuous: boolean;
   interimResults: boolean;
+  maxAlternatives: number;
   lang: string;
   onstart: (() => void) | null;
   onend: (() => void) | null;
@@ -44,29 +50,20 @@ interface WindowWithSpeech extends Window {
   webkitSpeechRecognition?: SpeechRecognitionCtor;
 }
 
-/** Novelty / robotic macOS voices that sound spooky if selected by default */
 const SPOOKY_VOICE_PATTERN =
   /albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|eddy|flo|fred|good news|grandma|grandpa|hysterical|jester|junior|kathy|organ|ralph|reed|rocko|sandy|shelley|superstar|trinoids|whisper|wobble|zarvox/i;
 
-/** Preferred natural voices across macOS Safari, Chrome, and Edge */
 const PREFERRED_VOICE_NAMES = [
-  'Samantha',
+  'Google UK English Male',
   'Google US English',
   'Google UK English Female',
-  'Google UK English Male',
+  'Daniel',
+  'Samantha',
   'Ava',
-  'Allison',
   'Serena',
   'Karen',
-  'Daniel',
   'Moira',
   'Tessa',
-  'Zoe',
-  'Nicky',
-  'Aaron',
-  'Microsoft Aria',
-  'Microsoft Jenny',
-  'Microsoft Guy',
 ];
 
 @Injectable({ providedIn: 'root' })
@@ -79,23 +76,20 @@ export class VoiceService implements OnDestroy {
   readonly lastError = signal<string | null>(null);
   readonly activeVoiceName = signal<string>('Default');
 
-  /** Emits finalized user utterances ready for AgentStateService routing */
-  readonly finalTranscript$ = new Subject<string>();
+  /** Emits finalized user utterances (with top alternatives) for AgentStateService */
+  readonly finalTranscript$ = new Subject<VoiceUtterance>();
 
   private recognition: SpeechRecognitionInstance | null = null;
   private selectedVoice: SpeechSynthesisVoice | null = null;
   private keepListening = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private silenceFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private activeSpeakResolver: (() => void) | null = null;
 
   private interimFlushMs = 950;
-  private silenceFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  private forcedFlushText: string | null = null;
-
-  /** Tunes how quickly settled interim speech is finalized (shorter for yes/no & single numbers) */
-  setInterimFlushMs(ms: number): void {
-    this.interimFlushMs = Math.max(400, ms);
-  }
+  private pendingInterimAlts: string[] = [];
+  private sessionEpoch = 0;
+  private activeResultEpoch = 0;
 
   constructor(private ngZone: NgZone) {
     this.initRecognition();
@@ -106,12 +100,16 @@ export class VoiceService implements OnDestroy {
     this.keepListening = false;
     this.clearRestartTimer();
     this.clearSilenceFlushTimer();
-    this.forcedFlushText = null;
+    this.pendingInterimAlts = [];
     this.stopAll();
     this.recognition?.abort();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.onvoiceschanged = null;
     }
+  }
+
+  setInterimFlushMs(ms: number): void {
+    this.interimFlushMs = Math.max(300, ms);
   }
 
   unlock(): void {
@@ -139,21 +137,18 @@ export class VoiceService implements OnDestroy {
       return;
     }
 
-    try {
-      this.recognition.start();
-    } catch {
-      // Browser throws InvalidStateError if already starting; safe to ignore
-    }
+    this.safeStartRecognition();
   }
 
   pauseListening(): void {
     this.keepListening = false;
+    this.sessionEpoch++;
     this.clearRestartTimer();
     this.clearSilenceFlushTimer();
-    this.forcedFlushText = null;
+    this.pendingInterimAlts = [];
     this.interimTranscript.set('');
     try {
-      this.recognition?.stop();
+      this.recognition?.abort();
     } catch {
       // Ignore if already stopped
     }
@@ -171,11 +166,11 @@ export class VoiceService implements OnDestroy {
     this.cancelSpeechOnly();
 
     const shouldResumeAfter = this.keepListening || this.unlocked();
+    this.sessionEpoch++;
     this.clearRestartTimer();
+    this.clearSilenceFlushTimer();
+    this.pendingInterimAlts = [];
     try {
-      this.clearRestartTimer();
-      this.clearSilenceFlushTimer();
-      this.forcedFlushText = null;
       this.recognition?.abort();
     } catch {
       // Ignore
@@ -191,7 +186,7 @@ export class VoiceService implements OnDestroy {
         utterance.voice = this.selectedVoice;
         utterance.lang = this.selectedVoice.lang;
       } else {
-        utterance.lang = 'en-US';
+        utterance.lang = 'en-GB';
       }
 
       utterance.rate = 0.98;
@@ -206,7 +201,7 @@ export class VoiceService implements OnDestroy {
           done?.();
 
           if (shouldResumeAfter && this.keepListening) {
-            this.scheduleRestart(80);
+            this.scheduleRestart(50);
           }
         });
       };
@@ -224,22 +219,24 @@ export class VoiceService implements OnDestroy {
 
   stopAll(resumeMic = false): void {
     this.cancelSpeechOnly();
+    this.sessionEpoch++;
     this.interimTranscript.set('');
+    this.pendingInterimAlts = [];
     this.clearRestartTimer();
     this.clearSilenceFlushTimer();
-    this.forcedFlushText = null;
+
+    try {
+      this.recognition?.abort();
+    } catch {
+      // Ignore
+    }
+    this.isListening.set(false);
 
     if (resumeMic && this.unlocked()) {
       this.keepListening = true;
-      this.scheduleRestart(140);
+      this.scheduleRestart(100);
     } else {
       this.keepListening = false;
-      try {
-        this.recognition?.abort();
-      } catch {
-        // Ignore
-      }
-      this.isListening.set(false);
     }
   }
 
@@ -263,14 +260,12 @@ export class VoiceService implements OnDestroy {
     );
     if (!cleanEnglish.length) return;
 
-    // 1. Locked-in primary voice
     const primary = cleanEnglish.find((v) => v.name === 'Google UK English Male');
     if (primary) {
       this.applyVoice(primary);
       return;
     }
 
-    // 2. High-quality fallback (Safari / iOS Enhanced & Premium or other Google cloud voices)
     const fallbackCloudOrEnhanced =
       cleanEnglish.find((v) => /premium|enhanced|natural|neural/i.test(v.name)) ??
       cleanEnglish.find((v) => v.name === 'Google US English') ??
@@ -280,7 +275,6 @@ export class VoiceService implements OnDestroy {
       return;
     }
 
-    // 3. Offline macOS fallback (Daniel matches the UK male tone closest)
     const offlineFallback =
       cleanEnglish.find((v) => v.name === 'Daniel') ??
       cleanEnglish.find((v) =>
@@ -311,10 +305,12 @@ export class VoiceService implements OnDestroy {
     const rec = new Ctor();
     rec.continuous = true;
     rec.interimResults = true;
+    rec.maxAlternatives = 5;
     rec.lang = 'en-US';
 
     rec.onstart = () => {
       this.ngZone.run(() => {
+        this.activeResultEpoch = this.sessionEpoch;
         this.isListening.set(true);
         this.lastError.set(null);
       });
@@ -322,45 +318,59 @@ export class VoiceService implements OnDestroy {
 
     rec.onresult = (event: SpeechRecognitionEventLike) => {
       this.ngZone.run(() => {
-        if (this.isSpeaking()) return;
-
-        let interim = '';
-        let finalChunk = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const result = event.results[i];
-          const text = result[0]?.transcript ?? '';
-          if (result.isFinal) {
-            finalChunk += text + ' ';
-          } else {
-            interim += text;
-          }
-        }
-
-        const cleanFinal = finalChunk.trim();
-        const cleanInterim = interim.trim();
-
-        if (cleanFinal) {
-          this.clearSilenceFlushTimer();
-          this.forcedFlushText = null;
-          this.interimTranscript.set('');
-          this.finalTranscript$.next(cleanFinal);
+        if (this.isSpeaking() || this.activeResultEpoch !== this.sessionEpoch) {
           return;
         }
 
+        const finalPrimaryParts: string[] = [];
+        const finalAlts = new Set<string>();
+        const interimPrimaryParts: string[] = [];
+        const interimAlts = new Set<string>();
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          const primaryText = (result[0]?.transcript ?? '').trim();
+          if (!primaryText) continue;
+
+          if (result.isFinal) {
+            finalPrimaryParts.push(primaryText);
+            for (let a = 0; a < result.length; a++) {
+              const alt = (result[a]?.transcript ?? '').trim();
+              if (alt) finalAlts.add(alt);
+            }
+          } else {
+            interimPrimaryParts.push(primaryText);
+            for (let a = 0; a < result.length; a++) {
+              const alt = (result[a]?.transcript ?? '').trim();
+              if (alt) interimAlts.add(alt);
+            }
+          }
+        }
+
+        const cleanFinal = finalPrimaryParts.join(' ').trim();
+        if (cleanFinal) {
+          this.clearSilenceFlushTimer();
+          this.pendingInterimAlts = [];
+          this.interimTranscript.set('');
+
+          const alternatives = this.dedupeAlternatives(cleanFinal, finalAlts);
+          console.info('[K.A.R.M.A. Heard final]', alternatives);
+          this.finalTranscript$.next({ primary: cleanFinal, alternatives });
+          return;
+        }
+
+        const cleanInterim = interimPrimaryParts.join(' ').trim();
         this.interimTranscript.set(cleanInterim);
+
         if (cleanInterim) {
-          this.armSilenceFlush(cleanInterim);
+          this.pendingInterimAlts = this.dedupeAlternatives(cleanInterim, interimAlts);
+          this.armSilenceFlush();
         }
       });
     };
 
     rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
       this.ngZone.run(() => {
-        if (event.error === 'phrases-not-supported') {
-          (rec as unknown as { phrases?: unknown[] }).phrases = [];
-          return;
-        }
         if (event.error === 'no-speech' || event.error === 'aborted') {
           return;
         }
@@ -378,22 +388,70 @@ export class VoiceService implements OnDestroy {
         this.clearSilenceFlushTimer();
         this.isListening.set(false);
 
-        // If stop() was triggered by our silence flush and Chrome dropped the short interim,
-        // emit the settled interim once directly.
-        const pending = this.forcedFlushText;
-        this.forcedFlushText = null;
-        if (pending && !this.isSpeaking()) {
-          this.interimTranscript.set('');
-          this.finalTranscript$.next(pending);
-        }
-
         if (this.keepListening && !this.isSpeaking()) {
-          this.scheduleRestart(pending ? 60 : 150);
+          this.scheduleRestart(80);
         }
       });
     };
 
     this.recognition = rec;
+  }
+
+  /**
+   * Emits settled interim speech directly after brief silence and immediately aborts
+   * the stale Chrome buffer (avoids stop()'s 1-2s cloud close lag that caused "4" -> "44").
+   */
+  private armSilenceFlush(): void {
+    this.clearSilenceFlushTimer();
+    const expectedEpoch = this.sessionEpoch;
+
+    this.silenceFlushTimer = setTimeout(() => {
+      if (this.isSpeaking() || !this.isListening() || expectedEpoch !== this.sessionEpoch) {
+        return;
+      }
+
+      const alts = [...this.pendingInterimAlts];
+      if (!alts.length) return;
+
+      // Invalidate this recognition session so Chrome cannot emit a duplicate
+      this.sessionEpoch++;
+      this.pendingInterimAlts = [];
+      this.interimTranscript.set('');
+
+      try {
+        this.recognition?.abort();
+      } catch {
+        // Ignore
+      }
+      this.isListening.set(false);
+
+      console.info('[K.A.R.M.A. Heard flush]', alts);
+      this.finalTranscript$.next({ primary: alts[0], alternatives: alts });
+    }, this.interimFlushMs);
+  }
+
+  private safeStartRecognition(): void {
+    if (!this.recognition || this.isSpeaking() || !this.keepListening) return;
+    try {
+      this.sessionEpoch++;
+      this.recognition.start();
+    } catch {
+      // Browser may still be tearing down an abort(); retry shortly
+      this.scheduleRestart(140);
+    }
+  }
+
+  private dedupeAlternatives(primary: string, pool: Set<string>): string[] {
+    const out: string[] = [primary];
+    const seen = new Set<string>([primary.toLowerCase()]);
+    for (const item of pool) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
   }
 
   private cancelSpeechOnly(): void {
@@ -412,11 +470,7 @@ export class VoiceService implements OnDestroy {
     this.clearRestartTimer();
     this.restartTimer = setTimeout(() => {
       if (!this.keepListening || this.isSpeaking() || this.isListening()) return;
-      try {
-        this.recognition?.start();
-      } catch {
-        // Safe to ignore transient restart races
-      }
+      this.safeStartRecognition();
     }, delayMs);
   }
 
@@ -425,23 +479,6 @@ export class VoiceService implements OnDestroy {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
-  }
-
-  private armSilenceFlush(snapshot: string): void {
-    this.clearSilenceFlushTimer();
-    this.silenceFlushTimer = setTimeout(() => {
-      if (this.isSpeaking() || !this.isListening()) return;
-      const latest = this.interimTranscript().trim() || snapshot;
-      if (!latest) return;
-
-      this.forcedFlushText = latest;
-      try {
-        // stop() (unlike abort()) asks Chrome to flush and finalize the current utterance
-        this.recognition?.stop();
-      } catch {
-        // Safe to ignore transient state errors
-      }
-    }, this.interimFlushMs);
   }
 
   private clearSilenceFlushTimer(): void {
