@@ -563,3 +563,31 @@
     transform: translateX(-50%) translateY(0);
   }
 }
+.field-cell.computed-cell {
+  border-style: dashed;
+  background: rgba(255, 255, 255, 0.025);
+
+  dt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  &.positive dd {
+    color: #00f59b;
+  }
+
+  &.negative dd {
+    color: #ff6b7a;
+  }
+}
+
+.auto-badge {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(245, 247, 255, 0.55);
+}

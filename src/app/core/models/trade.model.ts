@@ -42,8 +42,7 @@ export interface DraftTrade {
   outcome: TradeOutcome | null;
 }
 
-export type LoggerFieldParser =
-  'date' | 'instrument' | 'direction' | 'price' | 'signed_number' | 'boolean';
+export type LoggerFieldParser = 'date' | 'instrument' | 'direction' | 'price' | 'boolean';
 
 export interface LoggerStepConfig {
   field: TradeFieldName;
@@ -68,7 +67,7 @@ export interface AnalyticsPayload {
   equity_curve: EquityPoint[];
 }
 
-/** 8 spoken steps — outcome (WIN / LOSS) is auto-calculated from effective_points */
+/** 7 spoken steps — effective_points and outcome (WIN / LOSS) are auto-calculated */
 export const LOGGER_STEPS: LoggerStepConfig[] = [
   {
     field: 'trade_date',
@@ -118,13 +117,6 @@ export const LOGGER_STEPS: LoggerStepConfig[] = [
     prompt: 'Whether 1 is to 2 achieved?',
     parser: 'boolean',
     usesFlashNormalizer: false,
-  },
-  {
-    field: 'effective_points',
-    label: 'Points',
-    prompt: 'Effective points?',
-    parser: 'signed_number',
-    usesFlashNormalizer: true,
   },
 ];
 

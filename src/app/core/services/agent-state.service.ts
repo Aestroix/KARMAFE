@@ -352,6 +352,7 @@ export class AgentStateService implements OnDestroy {
   readonly readyToCommit = computed(
     () =>
       this.missingCount() === 0 &&
+      this.draft().effective_points !== null &&
       this.draft().outcome !== null &&
       this.pendingSlCheck() === null &&
       this.pendingDateMonthDay() === null,
@@ -450,9 +451,10 @@ export class AgentStateService implements OnDestroy {
       this.voice.setInterimFlushMs(950);
       this.voice.stopAll(true);
 
-      const lastFilled = this.lastUpdatedFields()[0] ?? null;
+      const lastFilled =
+        this.lastUpdatedFields().find((f) => f !== 'effective_points' && f !== 'outcome') ?? null;
       const target = this.activeField() ?? lastFilled;
-      if (target && target !== 'outcome') {
+      if (target && target !== 'effective_points' && target !== 'outcome') {
         this.activeField.set(target);
       }
 
@@ -984,6 +986,7 @@ export class AgentStateService implements OnDestroy {
           : {}),
       }));
       this.autoFilledFromSlHit = false;
+      this.syncDerivedMetrics(false);
       this.activeField.set('entry_price');
       this.voice.setInterimFlushMs(1100);
       this.pushLog('step', `Cleared entry & SL (${pending.distance} pts > ${MAX_SL_POINTS})`);
@@ -1007,12 +1010,9 @@ export class AgentStateService implements OnDestroy {
 
   private async handleMidflowFieldChange(field: TradeFieldName, alts: string[]): Promise<void> {
     // Outcome is auto-calculated from effective_points — redirect cleanly
-    if (field === 'outcome') {
-      this.isReviewing.set(false);
-      this.activeField.set('effective_points');
-      this.voice.setInterimFlushMs(650);
+    if (field === 'effective_points' || field === 'outcome') {
       await this.speakAndLog(
-        'Outcome is calculated automatically from effective points. New effective points?',
+        'Effective points and outcome are calculated automatically from entry, stop loss, exit, and 1 is to 2.',
       );
       return;
     }
@@ -1107,43 +1107,6 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  private async applyExitSlHit(): Promise<void> {
-    const d = this.draft();
-    if (d.entry_price === null || d.stoploss === null) {
-      await this.speakAndLog('Entry or stop loss is missing. What was the exit price?');
-      return;
-    }
-
-    const effectivePts = this.computeSlHitEffectivePoints(d.direction, d.entry_price, d.stoploss);
-    const outcome: TradeOutcome = effectivePts > 0 ? 'WIN' : 'LOSS';
-
-    this.draft.update((curr) => ({
-      ...curr,
-      exit_price: d.stoploss,
-      reached_1_to_2: false,
-      effective_points: effectivePts,
-      outcome,
-    }));
-    this.autoFilledFromSlHit = true;
-    this.flashUpdatedFields(['exit_price', 'reached_1_to_2', 'effective_points', 'outcome']);
-    this.pushLog(
-      'step',
-      `SL hit → Exit: ${d.stoploss}, Points: ${effectivePts}, 1:2: No, Outcome: ${outcome}`,
-    );
-
-    if (this.missingCount() === 0) {
-      this.activeField.set(null);
-      this.isReviewing.set(true);
-      this.voice.setInterimFlushMs(950);
-      await this.speakAndLog(
-        `Stop loss hit. Effective points ${effectivePts}, ${outcome.toLowerCase()}, 1 is to 2 not achieved. Anything to change, or should I post it?`,
-      );
-      return;
-    }
-
-    await this.resumeLoggerFlow();
-  }
-
   private getDirectionalSlError(
     direction: TradeDirection | null,
     entry: number,
@@ -1177,6 +1140,41 @@ export class AgentStateService implements OnDestroy {
     return null;
   }
 
+  private async applyExitSlHit(): Promise<void> {
+    const d = this.draft();
+    if (d.entry_price === null || d.stoploss === null) {
+      await this.speakAndLog('Entry or stop loss is missing. What was the exit price?');
+      return;
+    }
+
+    this.draft.update((curr) => ({
+      ...curr,
+      exit_price: d.stoploss,
+      reached_1_to_2: false,
+    }));
+    this.autoFilledFromSlHit = true;
+    this.flashUpdatedFields(['exit_price', 'reached_1_to_2']);
+    this.syncDerivedMetrics(true);
+
+    const updated = this.draft();
+    this.pushLog(
+      'step',
+      `SL hit → Exit: ${updated.exit_price}, Points: ${updated.effective_points}, 1:2: No, Outcome: ${updated.outcome}`,
+    );
+
+    if (this.missingCount() === 0) {
+      this.activeField.set(null);
+      this.isReviewing.set(true);
+      this.voice.setInterimFlushMs(600);
+      await this.speakAndLog(
+        `Stop loss hit. Effective points ${updated.effective_points}, ${(updated.outcome ?? 'loss').toLowerCase()}. Anything to change, or should I post it?`,
+      );
+      return;
+    }
+
+    await this.resumeLoggerFlow();
+  }
+
   private async commitFieldWithValidation(
     field: TradeFieldName,
     value: DraftTrade[TradeFieldName],
@@ -1207,39 +1205,8 @@ export class AgentStateService implements OnDestroy {
         this.draft.update((curr) => ({
           ...curr,
           reached_1_to_2: null,
-          effective_points: null,
-          outcome: null,
         }));
       }
-    }
-
-    // 3. Effective points -> strictly non-zero, auto-derives WIN (positive) or LOSS (negative)
-    if (field === 'effective_points' && typeof value === 'number') {
-      if (value === 0) {
-        this.activeField.set('effective_points');
-        await this.speakAndLog(
-          'Effective points must be positive for a win or negative for a loss. Effective points?',
-        );
-        return true;
-      }
-
-      this.autoFilledFromSlHit = false;
-      const derivedOutcome: TradeOutcome = value > 0 ? 'WIN' : 'LOSS';
-      const prevPts = this.draft().effective_points;
-
-      this.draft.update((curr) => ({
-        ...curr,
-        effective_points: value,
-        outcome: derivedOutcome,
-      }));
-      this.flashUpdatedFields(['effective_points', 'outcome']);
-
-      if (prevPts !== null && prevPts !== value) {
-        this.pushLog('diff', `Points: ${prevPts} → ${value} (${derivedOutcome})`);
-      } else {
-        this.pushLog('step', `Points: ${value} → Outcome: ${derivedOutcome}`);
-      }
-      return false;
     }
 
     if (field === 'reached_1_to_2') {
@@ -1249,7 +1216,7 @@ export class AgentStateService implements OnDestroy {
     this.patchSingleField(field, value);
     const updated = this.draft();
 
-    // 4. If entry or direction changed and invalidated an existing SL, clear SL cleanly
+    // 3. If entry or direction changed and invalidated an existing SL, clear SL cleanly
     if (
       (field === 'entry_price' || field === 'direction') &&
       updated.entry_price !== null &&
@@ -1264,16 +1231,10 @@ export class AgentStateService implements OnDestroy {
         this.draft.update((curr) => ({
           ...curr,
           stoploss: null,
-          ...(this.autoFilledFromSlHit
-            ? {
-                exit_price: null,
-                reached_1_to_2: null,
-                effective_points: null,
-                outcome: null,
-              }
-            : {}),
+          ...(this.autoFilledFromSlHit ? { exit_price: null, reached_1_to_2: null } : {}),
         }));
         this.autoFilledFromSlHit = false;
+        this.syncDerivedMetrics(false);
         this.activeField.set('stoploss');
         this.tuneFlushForField('stoploss');
         this.pushLog('step', `Cleared invalid SL (${slErr})`);
@@ -1282,7 +1243,7 @@ export class AgentStateService implements OnDestroy {
       }
     }
 
-    // 5. If SL or direction changed and invalidated a manual exit_price, clear exit cleanly
+    // 4. If SL or direction changed and invalidated a manual exit_price, clear exit cleanly
     if (
       !this.autoFilledFromSlHit &&
       (field === 'stoploss' || field === 'direction') &&
@@ -1295,6 +1256,7 @@ export class AgentStateService implements OnDestroy {
       );
       if (exitErr) {
         this.draft.update((curr) => ({ ...curr, exit_price: null }));
+        this.syncDerivedMetrics(false);
         this.activeField.set('exit_price');
         this.tuneFlushForField('exit_price');
         this.pushLog('step', `Cleared invalid exit (${exitErr})`);
@@ -1303,38 +1265,30 @@ export class AgentStateService implements OnDestroy {
       }
     }
 
-    // Keep SL-hit auto-calculation in sync if entry, SL, or direction changed cleanly
-    if (
-      this.autoFilledFromSlHit &&
-      (field === 'entry_price' || field === 'stoploss' || field === 'direction') &&
-      updated.entry_price !== null &&
-      updated.stoploss !== null
-    ) {
-      const recalc = this.computeSlHitEffectivePoints(
-        updated.direction,
-        updated.entry_price,
-        updated.stoploss,
-      );
+    // Keep exit synced to SL if the trade was marked as SL hit and SL was edited
+    if (this.autoFilledFromSlHit && field === 'stoploss' && updated.stoploss !== null) {
       this.draft.update((curr) => ({
         ...curr,
         exit_price: updated.stoploss,
-        effective_points: recalc,
         reached_1_to_2: false,
-        outcome: recalc > 0 ? 'WIN' : 'LOSS',
       }));
     }
 
-    // 6. 200-point SL guardrail
+    // Always recalculate effective_points & outcome from current inputs
+    this.syncDerivedMetrics(true);
+
+    // 5. 200-point SL guardrail
+    const afterSync = this.draft();
     if (
       (field === 'stoploss' || field === 'entry_price') &&
-      updated.entry_price !== null &&
-      updated.stoploss !== null
+      afterSync.entry_price !== null &&
+      afterSync.stoploss !== null
     ) {
-      const distance = Math.round(Math.abs(updated.stoploss - updated.entry_price) * 100) / 100;
+      const distance = Math.round(Math.abs(afterSync.stoploss - afterSync.entry_price) * 100) / 100;
       if (distance > MAX_SL_POINTS) {
         this.pendingSlCheck.set({
-          entry: updated.entry_price,
-          stoploss: updated.stoploss,
+          entry: afterSync.entry_price,
+          stoploss: afterSync.stoploss,
           distance,
         });
         this.activeField.set('stoploss');
@@ -1366,13 +1320,15 @@ export class AgentStateService implements OnDestroy {
 
       case 'FOCUS_FIELD':
         if (decision.focus_field) {
-          const target: TradeFieldName =
-            decision.focus_field === 'outcome' ? 'effective_points' : decision.focus_field;
+          if (decision.focus_field === 'outcome' || decision.focus_field === 'effective_points') {
+            await this.speakAndLog('Effective points and outcome are calculated automatically.');
+            return;
+          }
           this.isReviewing.set(false);
-          this.activeField.set(target);
-          this.tuneFlushForField(target);
+          this.activeField.set(decision.focus_field);
+          this.tuneFlushForField(decision.focus_field);
           await this.speakAndLog(
-            decision.spoken_reply || `New ${FIELD_LABELS[target].toLowerCase()}?`,
+            decision.spoken_reply || `New ${FIELD_LABELS[decision.focus_field].toLowerCase()}?`,
           );
           return;
         }
@@ -1397,9 +1353,11 @@ export class AgentStateService implements OnDestroy {
 
       case 'UNCLEAR':
       default:
-        await this.speakAndLog(
-          decision.spoken_reply || 'Say post it to save, or name the field to change.',
-        );
+        if (decision.spoken_reply !== '') {
+          await this.speakAndLog(
+            decision.spoken_reply ?? 'Say post it to save, or name the field to change.',
+          );
+        }
         return;
     }
   }
@@ -1413,10 +1371,14 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
+    this.syncDerivedMetrics(true);
+    const d = this.draft();
     this.activeField.set(null);
     this.isReviewing.set(true);
-    this.voice.setInterimFlushMs(950);
-    await this.speakAndLog('All filled. Anything to change, or should I post it?');
+    this.voice.setInterimFlushMs(600);
+    await this.speakAndLog(
+      `All filled. Effective points ${d.effective_points}, ${(d.outcome ?? '').toLowerCase()}. Anything to change, or should I post it?`,
+    );
   }
 
   private async promptNextMissingField(): Promise<void> {
@@ -1443,9 +1405,7 @@ export class AgentStateService implements OnDestroy {
     const flushMs =
       step.parser === 'boolean' || step.parser === 'instrument' || step.parser === 'direction'
         ? 380
-        : step.parser === 'signed_number'
-          ? 650
-          : 1100;
+        : 1100;
     this.voice.setInterimFlushMs(flushMs);
   }
 
@@ -1462,13 +1422,73 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  private computeSlHitEffectivePoints(
-    direction: TradeDirection | null,
+  /**
+   * Unified effective points calculation:
+   * - R = |entry - stoploss|
+   * - x = (exit - entry) for LONG, (entry - exit) for SHORT  [signed]
+   * - 1:2 achieved:     R + (x / 2)
+   * - 1:2 not achieved: x
+   */
+  private computeEffectivePoints(
+    direction: TradeDirection,
     entry: number,
     stoploss: number,
+    exit: number,
+    reached1to2: boolean,
   ): number {
-    const raw = direction === 'SHORT' ? entry - stoploss : stoploss - entry;
+    const riskR = Math.abs(entry - stoploss);
+    const moveX = direction === 'SHORT' ? entry - exit : exit - entry;
+    const raw = reached1to2 ? riskR + moveX / 2 : moveX;
     return Math.round(raw * 100) / 100;
+  }
+
+  /**
+   * Recomputes effective_points and outcome from current draft inputs,
+   * or clears them to null if any required input is missing.
+   */
+  private syncDerivedMetrics(flashDerived = true): void {
+    const d = this.draft();
+    if (
+      d.direction === null ||
+      d.entry_price === null ||
+      d.stoploss === null ||
+      d.exit_price === null ||
+      d.reached_1_to_2 === null
+    ) {
+      if (d.effective_points !== null || d.outcome !== null) {
+        this.draft.update((curr) => ({
+          ...curr,
+          effective_points: null,
+          outcome: null,
+        }));
+      }
+      return;
+    }
+
+    const pts = this.computeEffectivePoints(
+      d.direction,
+      d.entry_price,
+      d.stoploss,
+      d.exit_price,
+      d.reached_1_to_2,
+    );
+    const outcome: TradeOutcome = pts > 0 ? 'WIN' : 'LOSS';
+
+    const changed = d.effective_points !== pts || d.outcome !== outcome;
+    this.draft.update((curr) => ({
+      ...curr,
+      effective_points: pts,
+      outcome,
+    }));
+
+    if (changed) {
+      if (flashDerived) {
+        this.flashUpdatedFields([
+          ...new Set<TradeFieldName>([...this.lastUpdatedFields(), 'effective_points', 'outcome']),
+        ]);
+      }
+      this.pushLog('step', `Calculated → Points: ${pts}, Outcome: ${outcome}`);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1530,14 +1550,13 @@ export class AgentStateService implements OnDestroy {
           ? { valid: true, value: res.iso }
           : { valid: false, value: null };
       }
-      case 'price':
-      case 'signed_number': {
+      case 'price': {
         this.isThinking.set(true);
-        await this.delay(240);
+        await this.delay(180);
         const num = this.tryAlts(alts, (t) => this.parseSpokenDigitsLocalFallback(t));
         this.isThinking.set(false);
         if (num === null) return { valid: false, value: null };
-        if (step.parser === 'price' && num <= 0) {
+        if (num <= 0) {
           return {
             valid: false,
             value: null,
@@ -1577,11 +1596,11 @@ export class AgentStateService implements OnDestroy {
 
       const namedField = this.tryAlts(alts, (t) => this.detectNamedField(t));
       if (namedField) {
-        if (namedField === 'outcome') {
+        if (namedField === 'effective_points' || namedField === 'outcome') {
           return {
-            action: 'FOCUS_FIELD',
-            focus_field: 'effective_points',
-            spoken_reply: 'Outcome follows effective points. New effective points?',
+            action: 'UNCLEAR',
+            spoken_reply:
+              'Effective points and outcome are calculated automatically from entry, stop loss, exit, and 1 is to 2.',
           };
         }
 
@@ -1642,8 +1661,16 @@ export class AgentStateService implements OnDestroy {
         };
       }
 
-      const currentTarget = this.activeField() ?? this.lastUpdatedFields()[0] ?? null;
-      if (this.isInterruptCorrection() && currentTarget && currentTarget !== 'outcome') {
+      const currentTarget =
+        this.activeField() ??
+        this.lastUpdatedFields().find((f) => f !== 'effective_points' && f !== 'outcome') ??
+        null;
+      if (
+        this.isInterruptCorrection() &&
+        currentTarget &&
+        currentTarget !== 'outcome' &&
+        currentTarget !== 'effective_points'
+      ) {
         if (currentTarget === 'exit_price' && this.isSlHitAlts(alts, false)) {
           await this.applyExitSlHit();
           return { action: 'UNCLEAR', spoken_reply: '' };
@@ -1955,14 +1982,26 @@ export class AgentStateService implements OnDestroy {
       )
       .replace(/\b(point|dot)\b/g, '.');
 
-    const tokens = s
+    const rawTokens = s
       .split(/[\s-]+/)
-      .map((tok) => digitLookup[tok] ?? tok)
-      .filter((tok) => /^[\d.]+$/.test(tok) && tok !== '.');
+      .map((tok) => {
+        if (tok === 'point' || tok === 'dot' || tok === '.') return '.';
+        const stripped = tok.replace(/\.+$/, '');
+        return digitLookup[stripped] ?? stripped;
+      })
+      .filter((tok) => tok === '.' || /^\d+(?:\.\d+)?$/.test(tok));
+
+    // Keep '.' only when it sits between two numbers ("4 3 2 0 0 . 3 5" -> "43200.35")
+    const tokens = rawTokens.filter((tok, idx) => {
+      if (tok !== '.') return true;
+      const prev = rawTokens[idx - 1];
+      const next = rawTokens[idx + 1];
+      return Boolean(prev && next && prev !== '.' && next !== '.');
+    });
 
     if (!tokens.length) return null;
 
-    const joined = tokens.join('').replace(/\.$/, '');
+    const joined = tokens.join('');
     if (!joined || (joined.match(/\./g) ?? []).length > 1) return null;
 
     const value = Number.parseFloat(joined);

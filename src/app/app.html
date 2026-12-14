@@ -145,19 +145,28 @@
               </dd>
             </div>
             <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'effective_points'"
+              class="field-cell computed-cell"
               [class.updated]="state.isUpdated('effective_points')"
+              [class.positive]="(state.draft().effective_points ?? 0) > 0"
+              [class.negative]="(state.draft().effective_points ?? 0) < 0"
             >
-              <dt>Points</dt>
-              <dd>{{ state.draft().effective_points ?? '—' }}</dd>
+              <dt>Effective Points <span class="auto-badge">AUTO</span></dt>
+              <dd>
+                @if (state.draft().effective_points !== null) {
+                  {{ state.draft().effective_points! > 0 ? '+' : ''
+                  }}{{ state.draft().effective_points }}
+                } @else {
+                  —
+                }
+              </dd>
             </div>
             <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'outcome'"
+              class="field-cell computed-cell"
               [class.updated]="state.isUpdated('outcome')"
+              [class.positive]="state.draft().outcome === 'WIN'"
+              [class.negative]="state.draft().outcome === 'LOSS'"
             >
-              <dt>Outcome</dt>
+              <dt>Outcome <span class="auto-badge">AUTO</span></dt>
               <dd>{{ state.draft().outcome || '—' }}</dd>
             </div>
           </dl>
@@ -188,7 +197,7 @@
             @if (state.activeSector() === 'fetcher') {
               Fetched GER40 and US30 trade records and inline edits appear here.
             } @else {
-              Equity curve, win rate, expectancy, and re-entry breakdown render here.
+              Equity curve, win rate, expectancy, and profit factor render here.
             }
           </p>
         </aside>
