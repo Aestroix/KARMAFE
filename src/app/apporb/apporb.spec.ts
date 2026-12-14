@@ -1,17 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { Base } from './base';
+import { OrbComponent } from './apporb';
 
-describe('Base', () => {
-  let component: Base;
-  let fixture: ComponentFixture<Base>;
+describe('OrbComponent', () => {
+  let component: OrbComponent;
+  let fixture: ComponentFixture<OrbComponent>;
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [Base],
+      imports: [OrbComponent],
     }).compileComponents();
 
-    fixture = TestBed.createComponent(Base);
+    fixture = TestBed.createComponent(OrbComponent);
     component = fixture.componentInstance;
     await fixture.whenStable();
   });
