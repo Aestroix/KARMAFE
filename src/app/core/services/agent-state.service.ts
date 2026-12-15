@@ -734,11 +734,9 @@ export class AgentStateService implements OnDestroy {
     this.dismissCheckIn();
     this.isThinking.set(false);
     this.isSubmitting.set(false);
-    this.resetLoggerState();
     this.agentBubble.set(null);
     this.pendingSearchQuery.set(null);
     this.blockedSearchUrl.set(null);
-    this.activeSector.set('idle');
     this.voice.setInterimFlushMs(950);
     this.agentPrompt.set('Sleeping — click to wake.');
 
