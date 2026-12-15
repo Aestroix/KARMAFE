@@ -1,6 +1,6 @@
 <main class="karma-workspace">
-  <!-- Living Atmospheric Backdrop (refracts through liquid-glass panels) -->
-  <div class="karma-backdrop" [attr.data-sector]="activeSector()" aria-hidden="true">
+  <!-- Living Atmospheric Backdrop -->
+  <div class="karma-backdrop" [attr.data-sector]="state.activeSector()" aria-hidden="true">
     <div class="aurora-field aurora-primary"></div>
     <div class="aurora-field aurora-secondary"></div>
     <div class="aurora-field aurora-tertiary"></div>
@@ -10,9 +10,9 @@
 
   <!-- Full-Viewport Interactive 3D Orb -->
   <apporb
-    [activeSector]="activeSector()"
-    [orbState]="orbState()"
-    (sectorSelected)="setSector($event)"
+    [activeSector]="state.activeSector()"
+    [orbState]="state.orbState()"
+    (sectorSelected)="state.setSector($event)"
   />
 
   <!-- Floating Top HUD -->
@@ -27,172 +27,177 @@
         <button
           type="button"
           class="sector-btn"
-          [class.active]="activeSector() === 'idle'"
-          (click)="setSector('idle')"
+          [class.active]="state.activeSector() === 'idle'"
+          (click)="state.setSector('idle')"
         >
           Idle
         </button>
         <button
           type="button"
           class="sector-btn"
-          [class.active]="activeSector() === 'logger'"
-          (click)="setSector('logger')"
+          [class.active]="state.activeSector() === 'logger'"
+          (click)="state.setSector('logger')"
         >
           Logger
         </button>
         <button
           type="button"
           class="sector-btn"
-          [class.active]="activeSector() === 'fetcher'"
-          (click)="setSector('fetcher')"
+          [class.active]="state.activeSector() === 'fetcher'"
+          (click)="state.setSector('fetcher')"
         >
           Fetcher
         </button>
         <button
           type="button"
           class="sector-btn"
-          [class.active]="activeSector() === 'analytics'"
-          (click)="setSector('analytics')"
+          [class.active]="state.activeSector() === 'analytics'"
+          (click)="state.setSector('analytics')"
         >
           Analytics
         </button>
       </nav>
-
-      <div class="state-switch" aria-label="Orb activity state preview">
-        <button
-          type="button"
-          class="state-btn"
-          [class.active]="orbState() === 'idle'"
-          (click)="setOrbState('idle')"
-        >
-          Calm
-        </button>
-        <button
-          type="button"
-          class="state-btn"
-          [class.active]="orbState() === 'listening'"
-          (click)="setOrbState('listening')"
-        >
-          Listen
-        </button>
-        <button
-          type="button"
-          class="state-btn"
-          [class.active]="orbState() === 'thinking'"
-          (click)="setOrbState('thinking')"
-        >
-          Think
-        </button>
-        <button
-          type="button"
-          class="state-btn"
-          [class.active]="orbState() === 'speaking'"
-          (click)="setOrbState('speaking')"
-        >
-          Speak
-        </button>
-      </div>
     </div>
   </header>
 
   <!-- Floating Glass Windows Hovering Over the Sphere -->
-  @if (activeSector() !== 'idle') {
+  @if (state.activeSector() !== 'idle') {
     <section class="floating-window-layer" aria-live="polite">
-      @if (activeSector() === 'logger') {
+      @if (state.activeSector() === 'logger') {
         <aside class="floating-card staging-panel glass-panel" aria-label="Live trade staging feed">
           <div class="panel-header">
             <div class="header-left">
               <h2>Staged Trade</h2>
               <span class="status-tag">
-                {{ missingCount() === 0 ? 'Ready' : missingCount() + ' missing' }}
+                {{
+                  state.readyToCommit()
+                    ? 'Ready — say "post it"'
+                    : state.missingCount() + ' remaining'
+                }}
               </span>
             </div>
-            <button type="button" class="close-btn" (click)="setSector('idle')">Close</button>
+            <button type="button" class="close-btn" (click)="state.setSector('idle')">Close</button>
           </div>
 
           <dl class="field-grid">
-            <div class="field-cell" [class.updated]="isUpdated('trade_date')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'trade_date'"
+              [class.updated]="state.isUpdated('trade_date')"
+            >
               <dt>Date</dt>
-              <dd>{{ draft().trade_date || '—' }}</dd>
+              <dd>{{ state.draft().trade_date || '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('instrument')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'instrument'"
+              [class.updated]="state.isUpdated('instrument')"
+            >
               <dt>Instrument</dt>
-              <dd>{{ draft().instrument || '—' }}</dd>
+              <dd>{{ state.draft().instrument || '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('direction')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'direction'"
+              [class.updated]="state.isUpdated('direction')"
+            >
               <dt>Direction</dt>
-              <dd>{{ draft().direction || '—' }}</dd>
+              <dd>{{ state.draft().direction || '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('entry_price')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'entry_price'"
+              [class.updated]="state.isUpdated('entry_price')"
+            >
               <dt>Entry</dt>
-              <dd>{{ draft().entry_price ?? '—' }}</dd>
+              <dd>{{ state.draft().entry_price ?? '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('stoploss')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'stoploss'"
+              [class.updated]="state.isUpdated('stoploss')"
+            >
               <dt>Stoploss</dt>
-              <dd>{{ draft().stoploss ?? '—' }}</dd>
+              <dd>{{ state.draft().stoploss ?? '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('exit_price')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'exit_price'"
+              [class.updated]="state.isUpdated('exit_price')"
+            >
               <dt>Exit</dt>
-              <dd>{{ draft().exit_price ?? '—' }}</dd>
+              <dd>{{ state.draft().exit_price ?? '—' }}</dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('is_reentry')">
-              <dt>Re-entry</dt>
-              <dd>{{ draft().is_reentry === null ? '—' : draft().is_reentry ? 'Yes' : 'No' }}</dd>
-            </div>
-            @if (draft().is_reentry) {
-              <div class="field-cell" [class.updated]="isUpdated('reentry_price')">
-                <dt>Re-entry Price</dt>
-                <dd>{{ draft().reentry_price ?? '—' }}</dd>
-              </div>
-              <div class="field-cell" [class.updated]="isUpdated('reentry_stoploss')">
-                <dt>Re-entry SL</dt>
-                <dd>{{ draft().reentry_stoploss ?? '—' }}</dd>
-              </div>
-              <div class="field-cell" [class.updated]="isUpdated('reentry_exit')">
-                <dt>Re-entry Exit</dt>
-                <dd>{{ draft().reentry_exit ?? '—' }}</dd>
-              </div>
-            }
-            <div class="field-cell" [class.updated]="isUpdated('reached_1_to_2')">
+            <div
+              class="field-cell"
+              [class.active-field]="state.activeField() === 'reached_1_to_2'"
+              [class.updated]="state.isUpdated('reached_1_to_2')"
+            >
               <dt>1:2 Reached</dt>
               <dd>
-                {{ draft().reached_1_to_2 === null ? '—' : draft().reached_1_to_2 ? 'Yes' : 'No' }}
+                {{
+                  state.draft().reached_1_to_2 === null
+                    ? '—'
+                    : state.draft().reached_1_to_2
+                      ? 'Yes'
+                      : 'No'
+                }}
               </dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('effective_points')">
-              <dt>Points</dt>
-              <dd>{{ draft().effective_points ?? '—' }}</dd>
+            <div
+              class="field-cell computed-cell"
+              [class.updated]="state.isUpdated('effective_points')"
+              [class.positive]="(state.draft().effective_points ?? 0) > 0"
+              [class.negative]="(state.draft().effective_points ?? 0) < 0"
+            >
+              <dt>Effective Points <span class="auto-badge">AUTO</span></dt>
+              <dd>
+                @if (state.draft().effective_points !== null) {
+                  {{ state.draft().effective_points! > 0 ? '+' : ''
+                  }}{{ state.draft().effective_points }}
+                } @else {
+                  —
+                }
+              </dd>
             </div>
-            <div class="field-cell" [class.updated]="isUpdated('outcome')">
-              <dt>Outcome</dt>
-              <dd>{{ draft().outcome || '—' }}</dd>
+            <div
+              class="field-cell computed-cell"
+              [class.updated]="state.isUpdated('outcome')"
+              [class.positive]="state.draft().outcome === 'WIN'"
+              [class.negative]="state.draft().outcome === 'LOSS'"
+            >
+              <dt>Outcome <span class="auto-badge">AUTO</span></dt>
+              <dd>{{ state.draft().outcome || '—' }}</dd>
             </div>
           </dl>
 
           <div class="panel-actions">
+            <span class="shortcut-hint">Press Space anytime to correct a single field</span>
             <button
               type="button"
               class="confirm-btn"
-              [disabled]="missingCount() > 0"
-              (click)="confirmSave()"
+              [disabled]="!state.readyToCommit() || state.isSubmitting()"
+              (click)="state.confirmSave()"
             >
-              Confirm &amp; Save
+              {{ state.isSubmitting() ? 'Saving…' : 'Confirm & Save' }}
             </button>
           </div>
         </aside>
       }
 
-      @if (activeSector() === 'fetcher' || activeSector() === 'analytics') {
+      @if (state.activeSector() === 'fetcher' || state.activeSector() === 'analytics') {
         <aside class="floating-card overlay-panel glass-panel">
           <div class="panel-header">
-            <h2>{{ activeSector() === 'fetcher' ? 'Record Inspector' : 'Analytics Canvas' }}</h2>
-            <button type="button" class="close-btn" (click)="setSector('idle')">Close</button>
+            <h2>
+              {{ state.activeSector() === 'fetcher' ? 'Record Inspector' : 'Analytics Canvas' }}
+            </h2>
+            <button type="button" class="close-btn" (click)="state.setSector('idle')">Close</button>
           </div>
           <p class="panel-note">
-            @if (activeSector() === 'fetcher') {
+            @if (state.activeSector() === 'fetcher') {
               Fetched GER40 and US30 trade records and inline edits appear here.
             } @else {
-              Equity curve, win rate, expectancy, and re-entry breakdown render here.
+              Equity curve, win rate, expectancy, and profit factor render here.
             }
           </p>
         </aside>
@@ -200,21 +205,91 @@
     </section>
   }
 
-  <!-- Floating Agent Prompt Pill -->
-  @if (agentPrompt()) {
-    <p class="agent-prompt glass-panel">{{ agentPrompt() }}</p>
+  <!-- Floating Idle Q&A Bubble / Google Search Confirmation -->
+  @if (state.agentBubble() && state.activeSector() === 'idle') {
+    <div class="chat-bubble glass-panel">{{ state.agentBubble() }}</div>
   }
 
-  <!-- Bottom Floating Command Input -->
-  <form class="command-bar glass-panel" (ngSubmit)="submitCommand()">
-    <input
-      type="text"
-      class="command-input"
-      [value]="commandText()"
-      (input)="commandText.set($any($event.target).value)"
-      placeholder="Ask K.A.R.M.A. to log a trade, fetch records, or show analytics..."
-      aria-label="Command input"
-    />
-    <button type="submit" class="send-btn">Send</button>
-  </form>
+  @if (state.pendingSearchQuery()) {
+    <div class="search-confirm-pill glass-panel">
+      <span>Search Google for “{{ state.pendingSearchQuery() }}”?</span>
+      <div class="search-actions">
+        @if (state.blockedSearchUrl(); as fallbackUrl) {
+          <a
+            class="confirm-btn"
+            [href]="fallbackUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            (click)="state.dismissGoogleSearch()"
+          >
+            Open Search ↗
+          </a>
+        } @else {
+          <button type="button" class="confirm-btn" (click)="state.confirmGoogleSearch()">
+            Yes
+          </button>
+        }
+        <button type="button" class="close-btn" (click)="state.dismissGoogleSearch()">No</button>
+      </div>
+    </div>
+  }
+
+  <!-- Soft-Fade True-Idle Check-In Whisper -->
+  @if (state.checkInMessage() && state.activeSector() === 'idle') {
+    <div
+      class="checkin-whisper glass-panel"
+      [class.visible]="state.checkInVisible()"
+      aria-live="polite"
+    >
+      {{ state.checkInMessage() }}
+    </div>
+  }
+
+  <!-- Bottom-Center Voice Cockpit (zero typing, safe-area ready for iPhone 13) -->
+  <footer class="voice-cockpit">
+    @if (state.agentPrompt()) {
+      <p class="agent-prompt-inline">{{ state.agentPrompt() }}</p>
+    }
+
+    <div class="whisper-bar glass-panel">
+      @if (!voice.unlocked() || voice.isSleeping()) {
+        <button type="button" class="wake-btn" (click)="state.wakeAndListen()">
+          <span class="mic-dot"></span>
+          {{ voice.isSleeping() ? 'Sleeping — Click to Wake' : 'Tap to Wake K.A.R.M.A.' }}
+        </button>
+      } @else {
+        <span class="mic-status" [attr.data-state]="state.orbState()">
+          <span class="mic-dot"></span>
+          {{ state.orbState().toUpperCase() }}
+        </span>
+
+        <span class="live-caption">
+          @if (voice.lastError()) {
+            {{ voice.lastError() }}
+          } @else if (voice.interimTranscript()) {
+            “{{ voice.interimTranscript() }}”
+          } @else if (voice.isSpeaking()) {
+            Speaking…
+          } @else if (!voice.isListening()) {
+            Starting mic…
+          } @else if (state.activeSector() === 'idle') {
+            Say “log” to start a trade entry
+          } @else {
+            Listening…
+          }
+        </span>
+
+        @if (state.orbState() !== 'idle') {
+          <button
+            type="button"
+            class="stop-pill"
+            (click)="state.stopCurrentAction()"
+            aria-label="Stop K.A.R.M.A."
+          >
+            Stop
+          </button>
+        }
+      }
+    </div>
+  </footer>
 </main>

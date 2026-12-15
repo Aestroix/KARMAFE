@@ -1,7 +1,9 @@
-import { Component, computed, signal, HostListener } from '@angular/core';
+import { Component, computed, signal, HostListener, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AppOrbComponent } from './apporb/apporb';
 import { OrbSectorId, OrbActivityState } from './apporb/orbmodel';
+import { AgentStateService } from './core/services/agent-state.service';
+import { VoiceService } from './core/services/voice.service';
 
 export interface DraftTrade {
   trade_date: string | null;
@@ -27,6 +29,8 @@ export interface DraftTrade {
   styleUrl: './app.scss',
 })
 export class App {
+  readonly state = inject(AgentStateService);
+  readonly voice = inject(VoiceService);
   activeSector = signal<OrbSectorId>('idle');
   agentPrompt = signal<string>('');
   commandText = signal<string>('');
@@ -144,9 +148,20 @@ export class App {
     if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
       return;
     }
-    if (this.orbState() !== 'idle') {
-      event.preventDefault();
-      this.orbState.set('idle');
+    event.preventDefault();
+    target?.blur();
+    this.state.interruptWithSpace();
+  }
+
+  @HostListener('window:keydown.escape')
+  onEscapeClose(): void {
+    if (this.state.pendingSearchQuery()) {
+      this.state.dismissGoogleSearch();
+      return;
+    }
+    if (this.state.activeSector() !== 'idle') {
+      this.state.stopCurrentAction();
+      this.state.setSector('idle');
     }
   }
 }
