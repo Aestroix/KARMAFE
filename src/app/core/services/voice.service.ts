@@ -75,6 +75,7 @@ export class VoiceService implements OnDestroy {
   readonly interimTranscript = signal('');
   readonly lastError = signal<string | null>(null);
   readonly activeVoiceName = signal<string>('Default');
+  readonly isSleeping = signal(false);
 
   /** Emits finalized user utterances (with top alternatives) for AgentStateService */
   readonly finalTranscript$ = new Subject<VoiceUtterance>();
@@ -112,7 +113,28 @@ export class VoiceService implements OnDestroy {
     this.interimFlushMs = Math.max(300, ms);
   }
 
+  /** Puts microphone and speech into intentional sleep until explicitly clicked */
+  sleep(): void {
+    this.isSleeping.set(true);
+    this.keepListening = false;
+    this.sessionEpoch++;
+    this.clearRestartTimer();
+    this.clearSilenceFlushTimer();
+    this.pendingInterimAlts = [];
+    this.interimTranscript.set('');
+    this.lastError.set(null);
+    this.cancelSpeechOnly();
+
+    try {
+      this.recognition?.abort();
+    } catch {
+      // Ignore if already stopped
+    }
+    this.isListening.set(false);
+  }
+
   unlock(): void {
+    this.isSleeping.set(false);
     this.unlocked.set(true);
     this.lastError.set(null);
 
@@ -130,6 +152,7 @@ export class VoiceService implements OnDestroy {
       return;
     }
 
+    this.isSleeping.set(false);
     this.keepListening = true;
     this.clearRestartTimer();
 

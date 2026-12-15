@@ -249,6 +249,9 @@ const RESUME_FROM_WAIT_PATTERN =
 const EXIT_TO_IDLE_PATTERN =
   /\b((i\s+)?(don'?t|do\s+not)\s+want\s+to\s+continue|stop\s+(this|logging|fetching|now)|go\s+idle|back\s+to\s+(idle|home)|return\s+to\s+(idle|home)|go\s+home|exit\s+(this|logger|fetcher|analytics|mode|now|app)|close\s+(this|logger|fetcher|analytics|window)|leave\s+it|never\s*mind|nevermind|forget\s+it|drop\s+it|cancel|quit|abort|dismiss)\b|\bgo\s+back\b(?!\s+to\s+(?:the\s+)?(?:date|instrument|direction|entry|stop\s*loss|stoploss|s\.?\s*l\.?|exit|1|one|effective|points|outcome))|^\s*(?:please\s+|just\s+|ok(?:ay)?\s+|no\s+)?exit\s*[.!?]*$/i;
 
+const SLEEP_MIC_PATTERN =
+  /\b(go\s+to\s+sleep|mic\s+sleep|sleep\s+mode|put\s+(mic|microphone|orb|karma)\s+to\s+sleep)\b|^\s*(?:please\s+)?sleep\s*[.!?]*$/i;
+
 const WAIT_REPLIES = [
   'Sure, waiting.',
   'Sure, take your time.',
@@ -687,6 +690,7 @@ export class AgentStateService implements OnDestroy {
   private canScheduleIdleCheckIn(): boolean {
     return (
       this.voice.unlocked() &&
+      !this.voice.isSleeping() &&
       this.activeSector() === 'idle' &&
       (typeof document === 'undefined' || document.visibilityState === 'visible')
     );
@@ -725,6 +729,23 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
+  async sleepUntilClicked(): Promise<void> {
+    this.clearCheckInTimers();
+    this.dismissCheckIn();
+    this.isThinking.set(false);
+    this.isSubmitting.set(false);
+    this.resetLoggerState();
+    this.agentBubble.set(null);
+    this.pendingSearchQuery.set(null);
+    this.blockedSearchUrl.set(null);
+    this.activeSector.set('idle');
+    this.voice.setInterimFlushMs(950);
+    this.agentPrompt.set('Sleeping — click to wake.');
+
+    await this.voice.speak('Going to sleep.');
+    this.voice.sleep();
+  }
+
   // ---------------------------------------------------------------------------
   // Voice Routing & Guided Logger State Machine
   // ---------------------------------------------------------------------------
@@ -735,7 +756,11 @@ export class AgentStateService implements OnDestroy {
     const clean = utterance.primary.trim();
     if (!clean) return;
     const alts = utterance.alternatives.length ? utterance.alternatives : [clean];
-
+    // 0. Explicit voice sleep -> mic & check-ins stay off until explicitly clicked
+    if (this.anyAltMatches(alts, SLEEP_MIC_PATTERN)) {
+      await this.sleepUntilClicked();
+      return;
+    }
     const wasCheckInActive = this.checkInVisible();
     this.dismissCheckIn();
 

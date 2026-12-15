@@ -252,10 +252,10 @@
     }
 
     <div class="whisper-bar glass-panel">
-      @if (!voice.unlocked()) {
+      @if (!voice.unlocked() || voice.isSleeping()) {
         <button type="button" class="wake-btn" (click)="state.wakeAndListen()">
           <span class="mic-dot"></span>
-          Tap to Wake K.A.R.M.A.
+          {{ voice.isSleeping() ? 'Sleeping — Click to Wake' : 'Tap to Wake K.A.R.M.A.' }}
         </button>
       } @else {
         <span class="mic-status" [attr.data-state]="state.orbState()">
