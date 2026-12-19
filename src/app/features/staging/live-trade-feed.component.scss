@@ -1,0 +1,641 @@
+:host {
+  display: block;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.optical-defs {
+  position: fixed;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.constellation-layer {
+  --orbit-scale: 1;
+
+  position: fixed;
+  top: 70px;
+  left: 0;
+  right: 0;
+  bottom: 218px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.constellation-stage {
+  position: relative;
+  width: min(620px, 96vw);
+  height: min(400px, 100%);
+  pointer-events: none;
+}
+
+/* Soft ambient light behind the cluster so liquid glass rims actually refract light */
+.cluster-aura {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 390px;
+  height: 330px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 46% 44%,
+    rgba(90, 210, 255, 0.22) 0%,
+    rgba(96, 130, 255, 0.1) 40%,
+    transparent 72%
+  );
+  filter: blur(22px);
+  transition:
+    background 700ms ease,
+    opacity 500ms ease;
+
+  &[data-tone='amber'] {
+    background: radial-gradient(
+      circle at 50% 48%,
+      rgba(255, 186, 72, 0.25) 0%,
+      rgba(255, 128, 48, 0.09) 44%,
+      transparent 74%
+    );
+  }
+
+  &[data-tone='win'] {
+    background: radial-gradient(
+      circle at 50% 48%,
+      rgba(0, 245, 155, 0.2) 0%,
+      rgba(56, 189, 248, 0.09) 46%,
+      transparent 74%
+    );
+  }
+
+  &[data-tone='loss'] {
+    background: radial-gradient(
+      circle at 50% 48%,
+      rgba(255, 96, 122, 0.22) 0%,
+      rgba(160, 68, 120, 0.09) 46%,
+      transparent 74%
+    );
+  }
+}
+
+.constellation-layer.is-submitting .cluster-aura {
+  opacity: 0;
+}
+
+.bubble-anchor {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate3d(
+      calc(-50% + var(--tx) * var(--orbit-scale)),
+      calc(-50% + var(--ty) * var(--orbit-scale)),
+      0
+    )
+    scale(var(--scale));
+  transition:
+    transform 680ms cubic-bezier(0.22, 1, 0.36, 1) var(--delay, 0ms),
+    opacity 480ms ease var(--delay, 0ms);
+  will-change: transform, opacity;
+
+  &[data-tier='active'],
+  &[data-tier='sl-alert'],
+  &[data-tier='review'] {
+    opacity: 1;
+  }
+
+  &[data-tier='filled'] {
+    opacity: 0.92;
+  }
+
+  &[data-tier='unfilled'] {
+    opacity: 0.58;
+  }
+
+  &[data-tier='submitting'] {
+    opacity: 0;
+  }
+}
+
+.bubble-float {
+  animation: droplet-float var(--float-dur, 5s) ease-in-out var(--float-delay, 0s) infinite;
+  will-change: transform;
+}
+
+.bubble-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+
+  /* True glass sphere by default; smoothly widens into a capsule pill for longer values */
+  width: 86px;
+  height: 86px;
+  padding: 0 12px;
+  border-radius: 999px;
+
+  /* Crystal-transparent body so refracted topographic strata shine right through */
+  background: radial-gradient(
+    130% 130% at 26% 16%,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.03) 45%,
+    rgba(120, 196, 255, 0.035) 78%,
+    rgba(210, 238, 255, 0.12) 100%
+  );
+
+  /* High-gloss Safari/iOS fallback */
+  backdrop-filter: blur(18px) saturate(185%) brightness(1.16);
+  -webkit-backdrop-filter: blur(18px) saturate(185%) brightness(1.16);
+
+  /* Chromium optical convex lens refraction + chromatic edge dispersion */
+  @supports (backdrop-filter: url(#karma-lens-frost)) {
+    backdrop-filter: url(#karma-lens-frost);
+  }
+
+  /* Crisp inner optical meniscus + bottom caustic bounce */
+  box-shadow:
+    inset 1.5px 2px 3px rgba(255, 255, 255, 0.56),
+    inset -1.5px -2px 5px rgba(132, 214, 255, 0.28),
+    inset 0 -10px 18px rgba(4, 10, 22, 0.22),
+    0 16px 36px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.34);
+
+  transition:
+    width 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 420ms ease,
+    box-shadow 420ms ease;
+
+  /* Directional visionOS / iOS 26 specular glass rim */
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: linear-gradient(
+      138deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.14) 28%,
+      rgba(255, 255, 255, 0.03) 52%,
+      rgba(150, 220, 255, 0.26) 82%,
+      rgba(255, 255, 255, 0.48) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* Upper curved dome reflection (gives real spherical/capsule curvature) */
+  &::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 14%;
+    right: 14%;
+    height: 40%;
+    border-radius: 999px;
+    background: radial-gradient(
+      ellipse 78% 85% at 50% 0%,
+      rgba(255, 255, 255, 0.34) 0%,
+      rgba(255, 255, 255, 0.07) 55%,
+      transparent 100%
+    );
+    pointer-events: none;
+  }
+
+  &.pill-md {
+    width: 118px;
+    padding: 0 18px;
+  }
+
+  &.pill-lg {
+    width: 148px;
+    padding: 0 22px;
+  }
+
+  /* Unfilled outer droplets: lighter crystal clarity */
+  &[data-tier='unfilled'] {
+    background: radial-gradient(
+      130% 130% at 28% 18%,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.035) 50%,
+      rgba(150, 205, 255, 0.06) 100%
+    );
+    box-shadow:
+      inset 1px 1.5px 2px rgba(255, 255, 255, 0.32),
+      inset -1px -1.5px 4px rgba(135, 205, 255, 0.14),
+      0 10px 24px rgba(0, 0, 0, 0.36);
+
+    &::before {
+      opacity: 0.65;
+    }
+
+    &::after {
+      opacity: 0.6;
+    }
+  }
+
+  /* Active center bubble: prominent crystal-clear optical liquid glass sphere */
+  &[data-tier='active'] {
+    width: 144px;
+    height: 144px;
+    padding: 0 22px;
+    gap: 5px;
+    background: radial-gradient(
+      125% 125% at 26% 18%,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(130, 224, 255, 0.1) 40%,
+      rgba(38, 128, 200, 0.08) 74%,
+      rgba(165, 232, 255, 0.18) 100%
+    );
+    backdrop-filter: blur(8px) saturate(210%) brightness(1.22);
+    -webkit-backdrop-filter: blur(8px) saturate(210%) brightness(1.22);
+
+    @supports (backdrop-filter: url(#karma-lens-clear)) {
+      backdrop-filter: url(#karma-lens-clear);
+    }
+
+    box-shadow:
+      inset 2px 3px 5px rgba(255, 255, 255, 0.62),
+      inset -2px -3px 8px rgba(104, 222, 255, 0.36),
+      inset 0 -14px 26px rgba(4, 16, 36, 0.26),
+      0 0 42px rgba(84, 214, 255, 0.26),
+      0 22px 54px rgba(0, 0, 0, 0.56);
+
+    &::before {
+      padding: 1.5px;
+      background: linear-gradient(
+        136deg,
+        rgba(255, 255, 255, 0.92) 0%,
+        rgba(155, 235, 255, 0.42) 30%,
+        rgba(255, 255, 255, 0.08) 54%,
+        rgba(110, 224, 255, 0.5) 82%,
+        rgba(255, 255, 255, 0.72) 100%
+      );
+    }
+
+    &::after {
+      height: 44%;
+      background: radial-gradient(
+        ellipse 76% 85% at 50% 0%,
+        rgba(255, 255, 255, 0.46) 0%,
+        rgba(255, 255, 255, 0.1) 58%,
+        transparent 100%
+      );
+    }
+
+    &.pill-md {
+      width: 176px;
+    }
+
+    &.pill-lg {
+      width: 204px;
+    }
+
+    &.is-waiting {
+      box-shadow:
+        inset 2px 3px 5px rgba(255, 240, 200, 0.48),
+        inset -2px -3px 8px rgba(255, 200, 100, 0.26),
+        0 0 32px rgba(255, 198, 96, 0.22),
+        0 20px 48px rgba(0, 0, 0, 0.52);
+    }
+  }
+
+  /* Converged 3x3 Review glass capsules */
+  &[data-tier='review'] {
+    height: 84px;
+    width: 122px;
+    padding: 0 18px;
+
+    &.pill-md {
+      width: 134px;
+    }
+
+    &.pill-lg {
+      width: 152px;
+    }
+  }
+
+  /* >200-pt SL side-by-side comparison bubbles */
+  &[data-tier='sl-alert'] {
+    height: 112px;
+    width: 146px;
+    padding: 0 20px;
+    backdrop-filter: blur(8px) saturate(210%) brightness(1.22);
+    -webkit-backdrop-filter: blur(8px) saturate(210%) brightness(1.22);
+
+    @supports (backdrop-filter: url(#karma-lens-clear)) {
+      backdrop-filter: url(#karma-lens-clear);
+    }
+
+    &.pill-lg {
+      width: 168px;
+    }
+  }
+
+  /* Semantic liquid glass tints */
+  &[data-tone='win'] {
+    background: radial-gradient(
+      125% 125% at 28% 18%,
+      rgba(210, 255, 238, 0.22) 0%,
+      rgba(0, 245, 155, 0.1) 48%,
+      rgba(0, 185, 128, 0.12) 100%
+    );
+    box-shadow:
+      inset 1.5px 2px 3px rgba(220, 255, 240, 0.48),
+      inset -1.5px -2px 6px rgba(0, 245, 155, 0.28),
+      0 0 26px rgba(0, 245, 155, 0.18),
+      0 14px 32px rgba(0, 0, 0, 0.46);
+
+    .bubble-value {
+      color: #6effc8;
+    }
+  }
+
+  &[data-tone='loss'] {
+    background: radial-gradient(
+      125% 125% at 28% 18%,
+      rgba(255, 218, 224, 0.2) 0%,
+      rgba(255, 92, 118, 0.11) 48%,
+      rgba(190, 48, 80, 0.12) 100%
+    );
+    box-shadow:
+      inset 1.5px 2px 3px rgba(255, 225, 230, 0.46),
+      inset -1.5px -2px 6px rgba(255, 102, 126, 0.28),
+      0 0 26px rgba(255, 96, 122, 0.18),
+      0 14px 32px rgba(0, 0, 0, 0.46);
+
+    .bubble-value {
+      color: #ff8c9b;
+    }
+  }
+
+  &[data-tone='amber'] {
+    background: radial-gradient(
+      125% 125% at 28% 18%,
+      rgba(255, 238, 200, 0.24) 0%,
+      rgba(255, 184, 68, 0.14) 46%,
+      rgba(204, 120, 28, 0.12) 100%
+    );
+    box-shadow:
+      inset 1.5px 2px 4px rgba(255, 244, 214, 0.56),
+      inset -1.5px -2px 6px rgba(255, 186, 72, 0.34),
+      0 0 34px rgba(255, 180, 64, 0.26),
+      0 18px 42px rgba(0, 0, 0, 0.52);
+
+    &::before {
+      background: linear-gradient(
+        138deg,
+        rgba(255, 245, 215, 0.88) 0%,
+        rgba(255, 198, 92, 0.38) 34%,
+        rgba(255, 255, 255, 0.06) 56%,
+        rgba(255, 186, 72, 0.52) 100%
+      );
+    }
+  }
+
+  &.is-updated {
+    animation: glass-ripple 820ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+/* Internal light core (illuminates the curved glass rim from within) */
+.bubble-core {
+  position: absolute;
+  inset: 14%;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  filter: blur(16px);
+  transform: translate3d(-10%, 6%, 0);
+  transition:
+    opacity 460ms ease,
+    background 460ms ease;
+}
+
+.bubble-shell[data-tier='active'] .bubble-core {
+  opacity: 0.72;
+  background: radial-gradient(
+    circle at 38% 50%,
+    rgba(116, 228, 255, 0.62) 0%,
+    rgba(56, 160, 255, 0.26) 52%,
+    transparent 78%
+  );
+}
+
+.bubble-shell[data-tone='amber'] .bubble-core {
+  opacity: 0.85;
+  background: radial-gradient(
+    circle at 34% 50%,
+    rgba(255, 224, 96, 0.82) 0%,
+    rgba(255, 168, 44, 0.34) 55%,
+    transparent 80%
+  );
+}
+
+.bubble-shell[data-tone='win'] .bubble-core {
+  opacity: 0.62;
+  background: radial-gradient(
+    circle at 36% 50%,
+    rgba(46, 255, 172, 0.58) 0%,
+    rgba(0, 198, 134, 0.22) 56%,
+    transparent 80%
+  );
+}
+
+.bubble-shell[data-tone='loss'] .bubble-core {
+  opacity: 0.62;
+  background: radial-gradient(
+    circle at 36% 50%,
+    rgba(255, 108, 132, 0.58) 0%,
+    rgba(204, 52, 86, 0.22) 56%,
+    transparent 80%
+  );
+}
+
+.bubble-label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(240, 246, 255, 0.72);
+  white-space: nowrap;
+}
+
+.bubble-shell[data-tier='active'] .bubble-label {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: rgba(242, 249, 255, 0.86);
+}
+
+.auto-pip {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(138, 224, 255, 0.78);
+  box-shadow: 0 0 8px rgba(138, 224, 255, 0.8);
+}
+
+.bubble-value {
+  position: relative;
+  z-index: 1;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(250, 252, 255, 0.96);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
+}
+
+.bubble-shell[data-tier='unfilled'] .bubble-value {
+  color: rgba(240, 246, 255, 0.55);
+}
+
+.bubble-shell[data-tier='active'] .bubble-value {
+  font-size: 21px;
+}
+
+.constellation-whisper {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(235, 243, 255, 0.62);
+  text-align: center;
+  white-space: nowrap;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.85);
+  animation: whisper-fade-in 480ms ease forwards;
+
+  &.amber-whisper {
+    color: rgba(255, 212, 128, 0.94);
+  }
+}
+
+@keyframes droplet-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes glass-ripple {
+  0% {
+    transform: scale(1.07);
+    box-shadow:
+      inset 2px 3px 6px rgba(255, 255, 255, 0.72),
+      0 0 46px rgba(124, 232, 255, 0.54),
+      0 16px 36px rgba(0, 0, 0, 0.45);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes whisper-fade-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Tablet / compact laptop */
+@media (max-width: 760px) {
+  .constellation-layer {
+    --orbit-scale: 0.82;
+    bottom: 206px;
+  }
+}
+
+/* iPhone 13 & mobile portrait */
+@media (max-width: 480px) {
+  .constellation-layer {
+    --orbit-scale: 0.64;
+    top: 62px;
+    bottom: 200px;
+  }
+
+  .bubble-shell {
+    width: 74px;
+    height: 74px;
+    padding: 0 10px;
+
+    &.pill-md {
+      width: 102px;
+    }
+
+    &.pill-lg {
+      width: 128px;
+    }
+
+    &[data-tier='active'] {
+      width: 122px;
+      height: 122px;
+
+      &.pill-md {
+        width: 152px;
+      }
+
+      &.pill-lg {
+        width: 176px;
+      }
+    }
+
+    &[data-tier='review'] {
+      height: 74px;
+      width: 104px;
+
+      &.pill-lg {
+        width: 128px;
+      }
+    }
+  }
+
+  .bubble-label {
+    font-size: 8px;
+  }
+
+  .bubble-value {
+    font-size: 13px;
+  }
+
+  .bubble-shell[data-tier='active'] .bubble-value {
+    font-size: 17px;
+  }
+
+  .constellation-whisper {
+    font-size: 10px;
+    white-space: normal;
+    width: 90vw;
+  }
+}

@@ -1,0 +1,214 @@
+<!-- Inline SVG Optical Refraction + Prismatic RGB Dispersion Filters (Chromium) -->
+<svg class="optical-defs" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Crystal-clear convex refraction (active center bubble & SL alert) -->
+    <filter
+      id="karma-lens-clear"
+      x="0%"
+      y="0%"
+      width="100%"
+      height="100%"
+      color-interpolation-filters="sRGB"
+    >
+      <feImage
+        #lensMapImg
+        x="0%"
+        y="0%"
+        width="100%"
+        height="100%"
+        preserveAspectRatio="none"
+        result="lensMap"
+      />
+      <feGaussianBlur in="SourceGraphic" stdDeviation="0.45" result="softSrc" />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="30"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispR"
+      />
+      <feColorMatrix
+        in="dispR"
+        type="matrix"
+        values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="rOnly"
+      />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="24"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispG"
+      />
+      <feColorMatrix
+        in="dispG"
+        type="matrix"
+        values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="gOnly"
+      />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="18"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispB"
+      />
+      <feColorMatrix
+        in="dispB"
+        type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
+        result="bOnly"
+      />
+
+      <feBlend in="rOnly" in2="gOnly" mode="screen" result="rg" />
+      <feBlend in="rg" in2="bOnly" mode="screen" result="refracted" />
+
+      <feComponentTransfer in="refracted">
+        <feFuncR type="linear" slope="1.12" intercept="0.01" />
+        <feFuncG type="linear" slope="1.12" intercept="0.01" />
+        <feFuncB type="linear" slope="1.14" intercept="0.015" />
+      </feComponentTransfer>
+    </filter>
+
+    <!-- Soft frosted convex refraction (orbiting & review droplets) -->
+    <filter
+      id="karma-lens-frost"
+      x="0%"
+      y="0%"
+      width="100%"
+      height="100%"
+      color-interpolation-filters="sRGB"
+    >
+      <feImage
+        #lensMapImg
+        x="0%"
+        y="0%"
+        width="100%"
+        height="100%"
+        preserveAspectRatio="none"
+        result="lensMap"
+      />
+      <feGaussianBlur in="SourceGraphic" stdDeviation="2.1" result="softSrc" />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="22"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispR"
+      />
+      <feColorMatrix
+        in="dispR"
+        type="matrix"
+        values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="rOnly"
+      />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="18"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispG"
+      />
+      <feColorMatrix
+        in="dispG"
+        type="matrix"
+        values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
+        result="gOnly"
+      />
+
+      <feDisplacementMap
+        in="softSrc"
+        in2="lensMap"
+        scale="14"
+        xChannelSelector="R"
+        yChannelSelector="G"
+        result="dispB"
+      />
+      <feColorMatrix
+        in="dispB"
+        type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
+        result="bOnly"
+      />
+
+      <feBlend in="rOnly" in2="gOnly" mode="screen" result="rg" />
+      <feBlend in="rg" in2="bOnly" mode="screen" result="refracted" />
+
+      <feComponentTransfer in="refracted">
+        <feFuncR type="linear" slope="1.08" intercept="0.01" />
+        <feFuncG type="linear" slope="1.08" intercept="0.01" />
+        <feFuncB type="linear" slope="1.1" intercept="0.015" />
+      </feComponentTransfer>
+    </filter>
+  </defs>
+</svg>
+
+<section
+  class="constellation-layer"
+  [class.is-reviewing]="state.isReviewing()"
+  [class.is-waiting]="state.isWaiting()"
+  [class.is-submitting]="state.isSubmitting()"
+  aria-label="Live voice trade staging bubbles"
+>
+  <div class="constellation-stage">
+    <div class="cluster-aura" [attr.data-tone]="auraTone()" aria-hidden="true"></div>
+
+    @for (node of nodes(); track node.field) {
+      <div
+        class="bubble-anchor"
+        [attr.data-tier]="node.tier"
+        [style.--tx]="node.x + 'px'"
+        [style.--ty]="node.y + 'px'"
+        [style.--scale]="node.scale"
+        [style.--delay]="node.delayMs + 'ms'"
+        [style.z-index]="node.zIndex"
+      >
+        <div
+          class="bubble-float"
+          [style.--float-dur]="node.floatDurationSec + 's'"
+          [style.--float-delay]="node.floatDelaySec + 's'"
+        >
+          <div
+            class="bubble-shell"
+            [class.pill-md]="node.widthClass === 'pill-md'"
+            [class.pill-lg]="node.widthClass === 'pill-lg'"
+            [class.is-auto]="node.isAuto"
+            [class.is-updated]="node.isUpdated"
+            [class.is-waiting]="node.tier === 'active' && state.isWaiting()"
+            [attr.data-tier]="node.tier"
+            [attr.data-tone]="node.tone"
+          >
+            <span class="bubble-core" aria-hidden="true"></span>
+            <span class="bubble-label">
+              {{ node.label }}
+              @if (node.isAuto) {
+                <span class="auto-pip" aria-label="Auto calculated"></span>
+              }
+            </span>
+            <span class="bubble-value">{{ node.displayValue }}</span>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (state.pendingSlCheck(); as slCheck) {
+      <div class="constellation-whisper amber-whisper">
+        Δ {{ slCheck.distance }} pts — say “yes” to keep or “no” to re-enter
+      </div>
+    } @else if (state.isReviewing() && !state.isSubmitting()) {
+      <div class="constellation-whisper">Say “post it” to save · or name any field to change</div>
+    } @else if (state.isWaiting()) {
+      <div class="constellation-whisper">Holding · speak anytime to continue</div>
+    }
+  </div>
+</section>

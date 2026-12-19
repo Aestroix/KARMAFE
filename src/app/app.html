@@ -60,129 +60,11 @@
     </div>
   </header>
 
-  <!-- Floating Glass Windows Hovering Over the Sphere -->
+  <!-- Floating Glass Windows & Voice Constellation Over the Sphere -->
   @if (state.activeSector() !== 'idle') {
     <section class="floating-window-layer" aria-live="polite">
       @if (state.activeSector() === 'logger') {
-        <aside class="floating-card staging-panel glass-panel" aria-label="Live trade staging feed">
-          <div class="panel-header">
-            <div class="header-left">
-              <h2>Staged Trade</h2>
-              <span class="status-tag">
-                {{
-                  state.readyToCommit()
-                    ? 'Ready — say "post it"'
-                    : state.missingCount() + ' remaining'
-                }}
-              </span>
-            </div>
-            <button type="button" class="close-btn" (click)="state.setSector('idle')">Close</button>
-          </div>
-
-          <dl class="field-grid">
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'trade_date'"
-              [class.updated]="state.isUpdated('trade_date')"
-            >
-              <dt>Date</dt>
-              <dd>{{ state.draft().trade_date || '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'instrument'"
-              [class.updated]="state.isUpdated('instrument')"
-            >
-              <dt>Instrument</dt>
-              <dd>{{ state.draft().instrument || '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'direction'"
-              [class.updated]="state.isUpdated('direction')"
-            >
-              <dt>Direction</dt>
-              <dd>{{ state.draft().direction || '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'entry_price'"
-              [class.updated]="state.isUpdated('entry_price')"
-            >
-              <dt>Entry</dt>
-              <dd>{{ state.draft().entry_price ?? '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'stoploss'"
-              [class.updated]="state.isUpdated('stoploss')"
-            >
-              <dt>Stoploss</dt>
-              <dd>{{ state.draft().stoploss ?? '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'exit_price'"
-              [class.updated]="state.isUpdated('exit_price')"
-            >
-              <dt>Exit</dt>
-              <dd>{{ state.draft().exit_price ?? '—' }}</dd>
-            </div>
-            <div
-              class="field-cell"
-              [class.active-field]="state.activeField() === 'reached_1_to_2'"
-              [class.updated]="state.isUpdated('reached_1_to_2')"
-            >
-              <dt>1:2 Reached</dt>
-              <dd>
-                {{
-                  state.draft().reached_1_to_2 === null
-                    ? '—'
-                    : state.draft().reached_1_to_2
-                      ? 'Yes'
-                      : 'No'
-                }}
-              </dd>
-            </div>
-            <div
-              class="field-cell computed-cell"
-              [class.updated]="state.isUpdated('effective_points')"
-              [class.positive]="(state.draft().effective_points ?? 0) > 0"
-              [class.negative]="(state.draft().effective_points ?? 0) < 0"
-            >
-              <dt>Effective Points <span class="auto-badge">AUTO</span></dt>
-              <dd>
-                @if (state.draft().effective_points !== null) {
-                  {{ state.draft().effective_points! > 0 ? '+' : ''
-                  }}{{ state.draft().effective_points }}
-                } @else {
-                  —
-                }
-              </dd>
-            </div>
-            <div
-              class="field-cell computed-cell"
-              [class.updated]="state.isUpdated('outcome')"
-              [class.positive]="state.draft().outcome === 'WIN'"
-              [class.negative]="state.draft().outcome === 'LOSS'"
-            >
-              <dt>Outcome <span class="auto-badge">AUTO</span></dt>
-              <dd>{{ state.draft().outcome || '—' }}</dd>
-            </div>
-          </dl>
-
-          <div class="panel-actions">
-            <span class="shortcut-hint">Press Space anytime to correct a single field</span>
-            <button
-              type="button"
-              class="confirm-btn"
-              [disabled]="!state.readyToCommit() || state.isSubmitting()"
-              (click)="state.confirmSave()"
-            >
-              {{ state.isSubmitting() ? 'Saving…' : 'Confirm & Save' }}
-            </button>
-          </div>
-        </aside>
+        <app-live-trade-feed />
       }
 
       @if (state.activeSector() === 'fetcher' || state.activeSector() === 'analytics') {
@@ -245,8 +127,24 @@
     </div>
   }
 
-  <!-- Bottom-Center Voice Cockpit (zero typing, safe-area ready for iPhone 13) -->
+  <!-- Bottom-Center Voice Cockpit & Dissolving Ribbon (safe-area ready for iPhone 13) -->
   <footer class="voice-cockpit">
+    @if (state.activeSector() === 'logger' && state.taskLog().length > 0) {
+      <div
+        #ribbonEl
+        class="dissolving-ribbon"
+        aria-label="Current logging task history"
+        (scroll)="onRibbonScroll(ribbonEl)"
+      >
+        @for (entry of state.taskLog(); track entry.id) {
+          <div class="ribbon-line" [attr.data-kind]="entry.kind">
+            <span class="ribbon-time">{{ entry.timestamp }}</span>
+            <span class="ribbon-text">{{ entry.text }}</span>
+          </div>
+        }
+      </div>
+    }
+
     @if (state.agentPrompt()) {
       <p class="agent-prompt-inline">{{ state.agentPrompt() }}</p>
     }
