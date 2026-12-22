@@ -12,7 +12,6 @@ import {
   createEmptyDraftTrade,
   createEmptyTradeFilter,
   DraftTrade,
-  FetcherDensity,
   FetcherStats,
   Instrument,
   LOGGER_STEPS,
@@ -213,7 +212,7 @@ const FIELD_ALIASES: Array<{ field: TradeFieldName; pattern: RegExp }> = [
   { field: 'trade_date', pattern: /\b(date|day)\b/i },
   {
     field: 'instrument',
-    pattern: /\b(instrument|index|symbol|germany|america|ger\s*40|us\s*30)\b/i,
+    pattern: /\b(instrument|index|symbol|germany|america|india|ger\s*40|us\s*30|nifty(\s*50)?)\b/i,
   },
   { field: 'direction', pattern: /\b(direction|side|long|short)\b/i },
   { field: 'entry_price', pattern: /\b(entry(\s*price)?)\b/i },
@@ -268,7 +267,8 @@ const UNFOCUS_RECORD_PATTERN =
 
 const NEXT_RECORD_PATTERN = /\b(next(\s+record|\s+trade|\s+one)?|forward)\b/i;
 const PREV_RECORD_PATTERN = /\b(previous|prev|prior|before|last\s+one)\b/i;
-
+const NEXT_MONTH_PATTERN = /\b(next\s+month|month\s+forward|following\s+month)\b/i;
+const PREV_MONTH_PATTERN = /\b(previous\s+month|last\s+month|prior\s+month|month\s+back)\b/i;
 const CLEAR_FILTER_PATTERN =
   /\b(show\s+all|all\s+(trades|records|instruments)|clear\s+filter(s)?|reset(\s+filter(s)?)?|both|everything)\b/i;
 
@@ -345,9 +345,26 @@ export class AgentStateService implements OnDestroy {
   readonly fetcherFilter = signal<TradeFilterState>(createEmptyTradeFilter());
   readonly focusedSerial = signal<number | null>(null);
 
+  readonly focusedDate = signal<string | null>(null);
+  readonly isFetcherFocused = computed(
+    () => this.focusedSerial() !== null || this.focusedDate() !== null,
+  );
+
+  readonly activeCalendarYear = signal<number>(new Date().getFullYear());
+  readonly activeCalendarMonth = signal<number>(new Date().getMonth() + 1); // 1–12
+
+  readonly activeCalendarLabel = computed(() => {
+    const dt = new Date(this.activeCalendarYear(), this.activeCalendarMonth() - 1, 1);
+    return dt.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  });
+
   readonly filteredTrades = computed<Trade[]>(() => {
     const f = this.fetcherFilter();
-    let list = this.fetchedTrades();
+    const year = this.activeCalendarYear();
+    const month = this.activeCalendarMonth();
+    const ymPrefix = `${year}-${String(month).padStart(2, '0')}`;
+
+    let list = this.fetchedTrades().filter((t) => t.trade_date.startsWith(ymPrefix));
 
     if (f.instrument) list = list.filter((t) => t.instrument === f.instrument);
     if (f.direction) list = list.filter((t) => t.direction === f.direction);
@@ -355,22 +372,11 @@ export class AgentStateService implements OnDestroy {
     if (f.reached_1_to_2 !== null) {
       list = list.filter((t) => t.reached_1_to_2 === f.reached_1_to_2);
     }
-    if (f.month) {
-      const target = f.month.toLowerCase();
-      list = list.filter((t) => (t.date_month ?? '').toLowerCase() === target);
-    }
     if (f.limit !== null && f.limit > 0) {
       list = list.slice(0, f.limit);
     }
 
     return list;
-  });
-
-  readonly fetcherDensity = computed<FetcherDensity>(() => {
-    const count = this.filteredTrades().length;
-    if (count > 60) return 'beads';
-    if (count > 24) return 'matrix';
-    return 'comfort';
   });
 
   readonly focusedTrade = computed<Trade | null>(() => {
@@ -410,7 +416,6 @@ export class AgentStateService implements OnDestroy {
     if (f.outcome) tags.push(f.outcome);
     if (f.reached_1_to_2 === true) tags.push('1:2 HIT');
     if (f.reached_1_to_2 === false) tags.push('NO 1:2');
-    if (f.month) tags.push(f.month);
     if (f.limit) tags.push(`LAST ${f.limit}`);
     return tags;
   });
@@ -513,6 +518,7 @@ export class AgentStateService implements OnDestroy {
     this.activeSector.set(sector);
     this.activeField.set(null);
     this.focusedSerial.set(null);
+    this.focusedDate.set(null);
     this.isReviewing.set(false);
     this.isInterruptCorrection.set(false);
     this.isWaiting.set(false);
@@ -539,6 +545,7 @@ export class AgentStateService implements OnDestroy {
     this.dismissCheckIn();
     this.clearCheckInTimers();
     this.focusedSerial.set(null);
+    this.focusedDate.set(null);
     this.resetLoggerState();
     this.activeSector.set('logger');
     this.pushLog('step', 'Started guided trade logger');
@@ -547,6 +554,7 @@ export class AgentStateService implements OnDestroy {
 
   unfocusRecord(): void {
     this.focusedSerial.set(null);
+    this.focusedDate.set(null);
   }
 
   interruptWithSpace(): void {
@@ -886,7 +894,7 @@ export class AgentStateService implements OnDestroy {
     // 2. Natural exit / return-to-idle (plain "go back" while inspecting a record only unfocuses)
     const isUnfocusInFetcher =
       this.activeSector() === 'fetcher' &&
-      this.focusedSerial() !== null &&
+      this.isFetcherFocused() &&
       this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN);
 
     if (
@@ -905,7 +913,11 @@ export class AgentStateService implements OnDestroy {
         this.startGuidedLogger();
         return;
       }
-      if (this.anyAltMatches(alts, FETCH_TRIGGER_PATTERN)) {
+      if (
+        this.anyAltMatches(alts, FETCH_TRIGGER_PATTERN) ||
+        (this.anyAltMatches(alts, /\b(focus|open|show|inspect)\b/i) &&
+          this.extractTargetDateFromAlts(alts) !== null)
+      ) {
         await this.openFetcherSector(alts);
         return;
       }
@@ -941,6 +953,7 @@ export class AgentStateService implements OnDestroy {
     this.isThinking.set(false);
     this.isSubmitting.set(false);
     this.focusedSerial.set(null);
+    this.focusedDate.set(null);
     this.fetcherFilter.set(createEmptyTradeFilter());
     this.resetLoggerState();
     this.agentBubble.set(null);
@@ -956,28 +969,6 @@ export class AgentStateService implements OnDestroy {
   // ---------------------------------------------------------------------------
   // Voice-Only Fetcher (Demo Assets + Local Logged Trades, Newest First)
   // ---------------------------------------------------------------------------
-
-  private async openFetcherSector(initialAlts?: string[]): Promise<void> {
-    this.dismissCheckIn();
-    this.clearCheckInTimers();
-    this.activeSector.set('fetcher');
-    this.activeField.set(null);
-    this.isReviewing.set(false);
-    this.focusedSerial.set(null);
-    this.fetcherFilter.set(createEmptyTradeFilter());
-    this.voice.setInterimFlushMs(750);
-
-    await this.loadDemoAndLocalTrades();
-
-    if (initialAlts?.length) {
-      const parsed = this.extractFetcherFilterPatch(initialAlts);
-      if (parsed.hasChanges) {
-        this.fetcherFilter.set({ ...createEmptyTradeFilter(), ...parsed.patch });
-      }
-    }
-
-    await this.speakFetcherSummary();
-  }
 
   private async loadDemoAndLocalTrades(): Promise<void> {
     this.isLoadingTrades.set(true);
@@ -1042,22 +1033,218 @@ export class AgentStateService implements OnDestroy {
     }
   }
 
-  private async handleFetcherUtterance(alts: string[]): Promise<void> {
-    const list = this.filteredTrades();
+  private async focusRecordBySerial(serial: number): Promise<void> {
+    this.focusedDate.set(null);
+    this.focusedSerial.set(serial);
+    const trade = this.filteredTrades()[serial - 1];
+    if (!trade) return;
 
-    // 1. Unfocus back to all-records grid
-    if (this.focusedSerial() !== null && this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN)) {
-      this.focusedSerial.set(null);
-      await this.speakAndLog('Back to all records.');
+    const ptsLabel =
+      trade.effective_points > 0 ? `plus ${trade.effective_points}` : `${trade.effective_points}`;
+    await this.speakAndLog(
+      `Record ${serial}. ${trade.date_month ?? ''} ${trade.date_day ?? ''}, ${trade.instrument} ${trade.direction.toLowerCase()}, ${ptsLabel} points, ${trade.outcome.toLowerCase()}.`,
+    );
+  }
+  private async focusDateByIso(iso: string): Promise<void> {
+    const [y, m] = iso.split('-').map(Number);
+    if (y && m) {
+      this.activeCalendarYear.set(y);
+      this.activeCalendarMonth.set(m);
+    }
+
+    this.focusedSerial.set(null);
+    const dayTrades = this.filteredTrades().filter((t) => t.trade_date === iso);
+    const spokenDate = this.formatSpokenDateLabel(iso);
+
+    if (dayTrades.length === 0) {
+      this.focusedDate.set(null);
+      const unfilteredCount = this.fetchedTrades().filter((t) => t.trade_date === iso).length;
+      if (unfilteredCount > 0 && this.activeFilterTags().length > 0) {
+        await this.speakAndLog(
+          `No ${this.activeFilterTags().join(' ')} trades on ${spokenDate}. Say show all to clear filters.`,
+        );
+      } else {
+        await this.speakAndLog(`No trades on ${spokenDate}.`);
+      }
       return;
     }
 
-    // 2. Step next / previous while inspecting a focused record
+    this.focusedDate.set(iso);
+
+    if (dayTrades.length === 1) {
+      const t = dayTrades[0];
+      const pts = t.effective_points > 0 ? `plus ${t.effective_points}` : `${t.effective_points}`;
+      await this.speakAndLog(
+        `${spokenDate}. 1 trade: ${t.instrument} ${t.direction.toLowerCase()}, ${pts} points, ${t.outcome.toLowerCase()}.`,
+      );
+      return;
+    }
+
+    const net = Math.round(dayTrades.reduce((s, t) => s + t.effective_points, 0) * 100) / 100;
+    const netSpoken = net >= 0 ? `plus ${net}` : `${net}`;
+    const insts = dayTrades.map((t) => t.instrument).join(', ');
+    await this.speakAndLog(
+      `${spokenDate}. ${dayTrades.length} trades: ${insts}. Net ${netSpoken} points.`,
+    );
+  }
+
+  private async stepFocusedDate(delta: 1 | -1): Promise<void> {
+    const current = this.focusedDate();
+    if (!current) return;
+
+    const dates = [...new Set(this.filteredTrades().map((t) => t.trade_date))].sort();
+    const idx = dates.indexOf(current);
+    const nextIdx = idx + delta;
+
+    if (idx === -1 || nextIdx < 0 || nextIdx >= dates.length) {
+      await this.speakAndLog(
+        delta > 0
+          ? 'Already on the last trading day of this month.'
+          : 'Already on the first trading day of this month.',
+      );
+      return;
+    }
+
+    await this.focusDateByIso(dates[nextIdx]);
+  }
+
+  private extractTargetDateFromAlts(alts: string[]): string | null {
+    // 1. Full or month+day dates ("15th December", "December 15", "today", "yesterday", "last Friday")
+    const parsed = this.parseDateFromAlts(alts);
+    if (parsed.status === 'complete') {
+      return parsed.iso;
+    }
+    if (parsed.status === 'needs_year') {
+      return this.buildValidIsoDate(this.activeCalendarYear(), parsed.month, parsed.day);
+    }
+
+    // 2. Ordinal day within the active month ("focus on 15th", "open the 18th")
+    for (const alt of alts) {
+      const lower = alt.toLowerCase().trim();
+      if (/\b(record|trade|entry|number|no\.?)\b/.test(lower)) continue;
+
+      const ordMatch = lower.match(/\b(\d{1,2})(?:st|nd|rd|th)\b/);
+      if (ordMatch) {
+        const day = Number.parseInt(ordMatch[1], 10);
+        const iso = this.buildValidIsoDate(
+          this.activeCalendarYear(),
+          this.activeCalendarMonth(),
+          day,
+        );
+        if (iso) return iso;
+      }
+    }
+
+    return null;
+  }
+
+  private formatSpokenDateLabel(iso: string): string {
+    const dt = new Date(`${iso}T12:00:00`);
+    const month = dt.toLocaleString('en-US', { month: 'long' });
+    return `${month} ${dt.getDate()}`;
+  }
+
+  private async openFetcherSector(initialAlts?: string[]): Promise<void> {
+    this.dismissCheckIn();
+    this.clearCheckInTimers();
+    this.activeSector.set('fetcher');
+    this.activeField.set(null);
+    this.isReviewing.set(false);
+    this.focusedSerial.set(null);
+    this.focusedDate.set(null);
+    this.fetcherFilter.set(createEmptyTradeFilter());
+    this.voice.setInterimFlushMs(750);
+    await this.loadDemoAndLocalTrades();
+    this.snapCalendarToLatestTrade();
+
+    if (initialAlts?.length) {
+      const parsed = this.extractFetcherFilterPatch(initialAlts);
+      if (parsed.hasChanges) {
+        this.fetcherFilter.set({ ...createEmptyTradeFilter(), ...parsed.patch });
+      }
+
+      const targetDate = this.extractTargetDateFromAlts(initialAlts);
+      if (targetDate) {
+        await this.focusDateByIso(targetDate);
+        return;
+      }
+
+      const monthPick = this.extractMonthFromAlts(initialAlts);
+      if (monthPick !== null) {
+        this.activeCalendarMonth.set(monthPick);
+      }
+    }
+
+    await this.speakFetcherSummary();
+  }
+
+  private snapCalendarToLatestTrade(): void {
+    const latest = this.fetchedTrades()[0];
+    if (!latest?.trade_date) return;
+    const [y, m] = latest.trade_date.split('-').map(Number);
+    if (y && m) {
+      this.activeCalendarYear.set(y);
+      this.activeCalendarMonth.set(m);
+    }
+  }
+
+  private shiftCalendarMonth(delta: number): void {
+    const d = new Date(this.activeCalendarYear(), this.activeCalendarMonth() - 1 + delta, 1);
+    this.activeCalendarYear.set(d.getFullYear());
+    this.activeCalendarMonth.set(d.getMonth() + 1);
+    this.focusedSerial.set(null);
+    this.focusedDate.set(null);
+  }
+
+  private extractMonthFromAlts(alts: string[]): number | null {
+    const monthRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})\\b`, 'i');
+    for (const alt of alts) {
+      const mm = alt.toLowerCase().match(monthRe);
+      if (mm) return MONTH_MAP[mm[1]].num;
+    }
+    return null;
+  }
+
+  private async handleFetcherUtterance(alts: string[]): Promise<void> {
+    const list = this.filteredTrades();
+
+    // 1. Unfocus back to calendar overview (from either record focus or day focus)
+    if (this.isFetcherFocused() && this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN)) {
+      this.unfocusRecord();
+      await this.speakAndLog('Back to calendar.');
+      return;
+    }
+
+    // 2. Step next / previous month
+    if (this.anyAltMatches(alts, NEXT_MONTH_PATTERN)) {
+      this.shiftCalendarMonth(1);
+      await this.speakFetcherSummary();
+      return;
+    }
+    if (this.anyAltMatches(alts, PREV_MONTH_PATTERN)) {
+      this.shiftCalendarMonth(-1);
+      await this.speakFetcherSummary();
+      return;
+    }
+
+    // 3. Step next / previous active trading day while in Day Focus
+    if (this.focusedDate() !== null) {
+      if (this.anyAltMatches(alts, NEXT_RECORD_PATTERN)) {
+        await this.stepFocusedDate(1);
+        return;
+      }
+      if (this.anyAltMatches(alts, PREV_RECORD_PATTERN)) {
+        await this.stepFocusedDate(-1);
+        return;
+      }
+    }
+
+    // 4. Step next / previous record while in single-record focus
     if (this.focusedSerial() !== null) {
       if (this.anyAltMatches(alts, NEXT_RECORD_PATTERN)) {
         const next = this.focusedSerial()! + 1;
         if (next > list.length) {
-          await this.speakAndLog('Already on the last record.');
+          await this.speakAndLog('Already on the last record of this month.');
           return;
         }
         await this.focusRecordBySerial(next);
@@ -1074,24 +1261,31 @@ export class AgentStateService implements OnDestroy {
       }
     }
 
-    // 3. Clear / reset filters ("show all", "clear filters", "both")
+    // 5. Clear / reset filters ("show all", "clear filters", "all instruments")
     if (this.anyAltMatches(alts, CLEAR_FILTER_PATTERN)) {
-      this.focusedSerial.set(null);
+      this.unfocusRecord();
       this.fetcherFilter.set(createEmptyTradeFilter());
       await this.speakFetcherSummary();
       return;
     }
 
-    // 4. Focus a specific serial number ("focus on record 14", "record 3", "open 22")
+    // 6. Focus a specific calendar date ("focus on 15th December", "December 18", "focus on 18th")
+    const targetDateIso = this.extractTargetDateFromAlts(alts);
+    if (targetDateIso) {
+      await this.focusDateByIso(targetDateIso);
+      return;
+    }
+
+    // 7. Focus a specific serial number ("focus on record 4", "record 12")
     const requestedSerial = this.extractFocusedSerialNumber(alts, list.length);
     if (requestedSerial !== null) {
       if (list.length === 0) {
-        await this.speakAndLog('No records match the current filter. Say show all to reset.');
+        await this.speakAndLog('No records match this month. Say show all or switch months.');
         return;
       }
       if (requestedSerial < 1 || requestedSerial > list.length) {
         await this.speakAndLog(
-          `Only ${list.length} records on screen. Pick a number from 1 to ${list.length}.`,
+          `Only ${list.length} records in ${this.activeCalendarLabel()}. Pick a number from 1 to ${list.length}.`,
         );
         return;
       }
@@ -1099,47 +1293,43 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // 5. Apply one or more filters ("only Germany", "December wins", "last 12", "1 to 2")
+    // 8. Switch month and/or apply filters ("November", "only Nifty", "October Germany wins")
+    const monthPick = this.extractMonthFromAlts(alts);
     const filterResult = this.extractFetcherFilterPatch(alts);
-    if (filterResult.hasChanges) {
-      this.focusedSerial.set(null);
-      this.fetcherFilter.update((curr) => ({ ...curr, ...filterResult.patch }));
+
+    if (monthPick !== null || filterResult.hasChanges) {
+      this.unfocusRecord();
+      if (monthPick !== null) {
+        this.activeCalendarMonth.set(monthPick);
+      }
+      if (filterResult.hasChanges) {
+        this.fetcherFilter.update((curr) => ({ ...curr, ...filterResult.patch }));
+      }
       await this.speakFetcherSummary();
       return;
     }
 
     await this.speakAndLog(
-      this.focusedSerial() !== null
-        ? 'Say next, previous, another record number, or back.'
-        : 'Say focus on a record number, or filter by Germany, America, month, or wins.',
-    );
-  }
-
-  private async focusRecordBySerial(serial: number): Promise<void> {
-    this.focusedSerial.set(serial);
-    const trade = this.filteredTrades()[serial - 1];
-    if (!trade) return;
-
-    const ptsLabel =
-      trade.effective_points > 0 ? `plus ${trade.effective_points}` : `${trade.effective_points}`;
-    await this.speakAndLog(
-      `Record ${serial}. ${trade.date_month ?? ''} ${trade.date_day ?? ''}, ${trade.instrument} ${trade.direction.toLowerCase()}, ${ptsLabel} points, ${trade.outcome.toLowerCase()}.`,
+      this.isFetcherFocused()
+        ? 'Say next, previous, a record number, another date, or back.'
+        : 'Say focus on a date or record number, switch months, or filter by Germany, America, or Nifty.',
     );
   }
 
   private async speakFetcherSummary(): Promise<void> {
     const s = this.fetcherStats();
+    const label = this.activeCalendarLabel();
     const tags = this.activeFilterTags();
-    const scope = tags.length ? tags.join(', ') : 'all';
+    const scope = tags.length ? ` ${tags.join(', ')}` : '';
 
     if (s.total === 0) {
-      await this.speakAndLog(`No trades match ${scope}. Say show all to reset.`);
+      await this.speakAndLog(`No${scope} trades in ${label}. Say previous month or show all.`);
       return;
     }
 
     const netSpoken = s.netPoints >= 0 ? `plus ${s.netPoints}` : `${s.netPoints}`;
     await this.speakAndLog(
-      `${s.total} ${scope === 'all' ? '' : scope + ' '}trades. ${s.winRate}% win rate, net ${netSpoken} points. Say focus on a record number to inspect.`,
+      `${label}: ${s.total}${scope} trades. ${s.winRate}% win rate, net ${netSpoken} points.`,
     );
   }
 
@@ -1147,12 +1337,11 @@ export class AgentStateService implements OnDestroy {
     for (const alt of alts) {
       const lower = alt.toLowerCase().trim();
 
-      // Guard: filter phrases like "show last 12" or "show 1 to 2" should filter, not focus
       if (LIMIT_PATTERN.test(lower) || ONE_TO_TWO_PATTERN.test(lower)) {
         continue;
       }
 
-      // Guard: "show US 30" / "show GER 40" should filter by instrument, not focus #30 / #40
+      // Guard: "show US 30" / "show GER 40" / "show Nifty 50" filters instead of focusing #30/#40/#50
       if (this.parseInstrument(lower) !== null && !/\b(focus|record|number|no\.?)\b/.test(lower)) {
         continue;
       }
@@ -1169,8 +1358,7 @@ export class AgentStateService implements OnDestroy {
         if (parsed !== null) return parsed;
       }
 
-      // Bare number while already inspecting a focused record ("14" or "twenty two")
-      if (this.focusedSerial() !== null) {
+      if (this.isFetcherFocused()) {
         const bare = this.parseSpokenPositiveInt(lower);
         if (bare !== null) return bare;
       }
@@ -1205,15 +1393,6 @@ export class AgentStateService implements OnDestroy {
       patch.reached_1_to_2 = false;
     } else if (this.anyAltMatches(alts, ONE_TO_TWO_PATTERN)) {
       patch.reached_1_to_2 = true;
-    }
-
-    const monthRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})\\b`, 'i');
-    for (const alt of alts) {
-      const mm = alt.toLowerCase().match(monthRe);
-      if (mm) {
-        patch.month = MONTH_MAP[mm[1]].name;
-        break;
-      }
     }
 
     for (const alt of alts) {
@@ -2414,6 +2593,9 @@ export class AgentStateService implements OnDestroy {
       /\b(america|american|u\.?\s*s\.?\s*30|u\.?\s*s\.?\s*a?\.?|united\s*states|dow)\b/i.test(text)
     ) {
       return 'US30';
+    }
+    if (/\b(nifty(\s*(50|fifty))?|nif\s*ty|india|indian|nse)\b/i.test(text)) {
+      return 'NIFTY50';
     }
     return null;
   }

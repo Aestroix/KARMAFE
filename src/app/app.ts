@@ -62,7 +62,7 @@ export class App {
       this.state.dismissGoogleSearch();
       return;
     }
-    if (this.state.activeSector() === 'fetcher' && this.state.focusedSerial() !== null) {
+    if (this.state.activeSector() === 'fetcher' && this.state.isFetcherFocused()) {
       this.state.unfocusRecord();
       return;
     }

@@ -1,4 +1,4 @@
-export type Instrument = 'GER40' | 'US30';
+export type Instrument = 'GER40' | 'US30' | 'NIFTY50';
 export type TradeDirection = 'LONG' | 'SHORT';
 export type TradeOutcome = 'WIN' | 'LOSS';
 
@@ -79,7 +79,7 @@ export const LOGGER_STEPS: LoggerStepConfig[] = [
   {
     field: 'instrument',
     label: 'Instrument',
-    prompt: 'Germany or America?',
+    prompt: 'Germany, America, or Nifty?',
     parser: 'instrument',
     usesFlashNormalizer: false,
   },
@@ -143,7 +143,6 @@ export interface TradeFilterState {
   direction: TradeDirection | null;
   outcome: TradeOutcome | null;
   reached_1_to_2: boolean | null;
-  month: string | null;
   limit: number | null;
 }
 
@@ -162,7 +161,6 @@ export function createEmptyTradeFilter(): TradeFilterState {
     direction: null,
     outcome: null,
     reached_1_to_2: null,
-    month: null,
     limit: null,
   };
 }

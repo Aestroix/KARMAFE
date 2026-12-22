@@ -1,74 +1,100 @@
 <section
-  class="inspector-stage"
-  [class.is-focused]="focusedRecord() !== null"
-  aria-label="Voice-controlled trade record inspector"
+  class="cal-stage"
+  [class.is-focused]="hasFocus()"
+  aria-label="Voice-controlled Liquid Glass trading calendar"
 >
-  <!-- Slim Floating Telemetry Summary -->
-  <div class="inspector-summary">
-    <span class="sum-count">{{ state.fetcherStats().total }} Trades</span>
-    <span class="sum-sep">·</span>
-    <span class="sum-wr">{{ state.fetcherStats().winRate }}% WR</span>
-    <span class="sum-sep">·</span>
-    <span
-      class="sum-net"
-      [class.pos]="state.fetcherStats().netPoints >= 0"
-      [class.neg]="state.fetcherStats().netPoints < 0"
-    >
-      {{ netPointsText() }} pts
-    </span>
+  <!-- Top Floating Month & Telemetry Capsule -->
+  <div class="cal-header glass-rim">
+    <div class="cal-title-group">
+      <h2 class="cal-month">{{ state.activeCalendarLabel() }}</h2>
+      <span class="cal-stat">{{ state.fetcherStats().total }} Trades</span>
+      <span class="dot-sep">·</span>
+      <span class="cal-stat">{{ state.fetcherStats().winRate }}% WR</span>
+      <span class="dot-sep">·</span>
+      <span
+        class="cal-net"
+        [class.pos]="state.fetcherStats().netPoints >= 0"
+        [class.neg]="state.fetcherStats().netPoints < 0"
+      >
+        {{ netPointsText() }} pts
+      </span>
+    </div>
 
-    @for (tag of state.activeFilterTags(); track tag) {
-      <span class="filter-chip">{{ tag }}</span>
-    } @empty {
-      <span class="filter-chip muted">ALL · #1 LATEST</span>
-    }
+    <div class="cal-chips">
+      @for (tag of state.activeFilterTags(); track tag) {
+        <span class="chip active">{{ tag }}</span>
+      } @empty {
+        <span class="chip">GER40 · US30 · NIFTY50</span>
+      }
+    </div>
   </div>
 
-  <!-- Single-Screen Adaptive Liquid-Glass Grid -->
+  <!-- Mon–Fri Weekday Labels + Weekly Rail Header -->
+  <div class="cal-weekdays">
+    @for (day of weekdays; track day) {
+      <span>{{ day }}</span>
+    }
+    <span class="wk-col-head">WEEK</span>
+  </div>
+
+  <!-- Trading Calendar Rows -->
   @if (state.isLoadingTrades()) {
-    <div class="empty-whisper">Loading journal records…</div>
-  } @else if (records().length === 0) {
-    <div class="empty-whisper">No trades match · say “show all” to reset</div>
+    <div class="cal-empty">Loading trading calendar…</div>
   } @else {
-    <div class="record-grid" [attr.data-density]="state.fetcherDensity()">
-      @for (rec of records(); track rec.trade.id) {
-        <article
-          class="record-node"
-          [attr.data-outcome]="rec.trade.outcome"
-          [class.has-runner]="rec.trade.reached_1_to_2"
-          [class.is-selected]="state.focusedSerial() === rec.serial"
-        >
-          @if (state.fetcherDensity() === 'beads') {
-            <span class="node-serial">#{{ rec.serial }}</span>
-          } @else if (state.fetcherDensity() === 'matrix') {
-            <div class="node-top">
-              <span class="node-serial">#{{ rec.serial }}</span>
-              <span class="node-inst">{{ rec.shortInst }}</span>
-            </div>
-            <span class="node-pts">{{ rec.pointsText }}</span>
-          } @else {
-            <div class="node-top">
-              <span class="node-serial">#{{ rec.serial }}</span>
-              <span class="node-inst">{{ rec.trade.instrument }} · {{ rec.trade.direction }}</span>
-            </div>
-            <div class="node-bottom">
-              <span class="node-date">{{ rec.shortDate }}</span>
-              <span class="node-pts">{{ rec.pointsText }}</span>
-            </div>
+    <div class="cal-grid">
+      @for (week of calendarWeeks(); track week.label) {
+        <div class="cal-week-row">
+          @for (cell of week.days; track cell.key) {
+            <article class="day-cell glass-rim" [attr.data-tone]="cell.tone">
+              @if (cell.dayNum !== null) {
+                <div class="day-head">
+                  <span class="day-num">{{ cell.dayNum }}</span>
+                  @if (cell.records.length > 0) {
+                    <span class="day-net">{{ cell.dayNetText }}</span>
+                  }
+                </div>
+
+                @if (cell.records.length > 0) {
+                  <div class="day-trades">
+                    @for (rec of cell.records; track rec.trade.id) {
+                      <div
+                        class="trade-strip"
+                        [attr.data-outcome]="rec.trade.outcome"
+                        [class.is-selected]="state.focusedSerial() === rec.serial"
+                      >
+                        <span class="t-serial">#{{ rec.serial }}</span>
+                        <span class="t-inst" [attr.data-inst]="rec.trade.instrument">
+                          {{ rec.shortInst }}
+                        </span>
+                        <span class="t-pts">{{ rec.pointsText }}</span>
+                        @if (rec.trade.reached_1_to_2) {
+                          <span class="t-runner" aria-label="1 to 2 achieved"></span>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+              }
+            </article>
           }
 
-          @if (rec.trade.reached_1_to_2) {
-            <span class="runner-pip" aria-label="1 to 2 achieved"></span>
-          }
-        </article>
+          <!-- Weekly Summary Glass Rail (Desktop/Tablet) -->
+          <aside class="week-cell glass-rim" [attr.data-tone]="week.tone">
+            <span class="wk-label">{{ week.label }}</span>
+            <span class="wk-net">{{ week.weekNetText }}</span>
+            <span class="wk-count">
+              {{ week.tradeCount ? week.tradeCount + 'T' : '—' }}
+            </span>
+          </aside>
+        </div>
       }
     </div>
   }
 
-  <!-- Depth-of-Field Focused Record Inspection View -->
+  <!-- Depth-of-Field Focused Record Inspection Card -->
   @if (focusedRecord(); as rec) {
     <div class="focus-overlay" role="dialog" aria-label="Focused trade record details">
-      <div class="focus-card" [attr.data-outcome]="rec.trade.outcome">
+      <div class="focus-card glass-rim" [attr.data-outcome]="rec.trade.outcome">
         <div class="focus-head">
           <div class="focus-id">
             <span class="focus-serial">#{{ rec.serial }}</span>
@@ -86,7 +112,7 @@
           </div>
           <div class="f-cell">
             <dt>Instrument</dt>
-            <dd>{{ rec.trade.instrument }}</dd>
+            <dd [attr.data-inst]="rec.trade.instrument">{{ rec.trade.instrument }}</dd>
           </div>
           <div class="f-cell">
             <dt>Direction</dt>
@@ -122,6 +148,101 @@
           Record {{ rec.serial }} of {{ records().length }} · Say “next”, “previous”, another
           number, or “back”
         </p>
+      </div>
+    </div>
+  } @else if (focusedDay(); as day) {
+    <div class="focus-overlay" role="dialog" aria-label="Focused trading day details">
+      <div
+        class="focus-card glass-rim"
+        [class.focus-day-multi]="day.records.length > 1"
+        [attr.data-outcome]="day.tone === 'win' ? 'WIN' : 'LOSS'"
+      >
+        <div class="focus-head">
+          <div class="focus-id">
+            <span class="focus-serial">{{ day.heading }}</span>
+            <span class="focus-meta">
+              {{ day.weekday }} · {{ day.records.length }}
+              {{ day.records.length === 1 ? 'Trade' : 'Trades' }}
+            </span>
+          </div>
+          <span class="focus-badge">{{ day.netPointsText }} pts</span>
+        </div>
+
+        @if (day.records.length === 1) {
+          @let rec = day.records[0];
+          <dl class="focus-grid">
+            <div class="f-cell">
+              <dt>Record</dt>
+              <dd>#{{ rec.serial }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Instrument</dt>
+              <dd [attr.data-inst]="rec.trade.instrument">{{ rec.trade.instrument }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Direction</dt>
+              <dd>{{ rec.trade.direction }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Entry</dt>
+              <dd>{{ rec.trade.entry_price }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Stoploss</dt>
+              <dd>{{ rec.trade.stoploss }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Exit</dt>
+              <dd>{{ rec.trade.exit_price }}</dd>
+            </div>
+            <div class="f-cell">
+              <dt>Risk (R)</dt>
+              <dd>{{ rec.riskR }} pts</dd>
+            </div>
+            <div class="f-cell">
+              <dt>1:2 Reached</dt>
+              <dd>{{ rec.trade.reached_1_to_2 ? 'Yes' : 'No' }}</dd>
+            </div>
+            <div class="f-cell accent">
+              <dt>Effective Points</dt>
+              <dd>{{ rec.pointsText }}</dd>
+            </div>
+          </dl>
+        } @else {
+          <div class="day-detail-list">
+            @for (rec of day.records; track rec.trade.id) {
+              <div class="day-trade-card" [attr.data-outcome]="rec.trade.outcome">
+                <div class="dt-head">
+                  <span class="t-serial">#{{ rec.serial }}</span>
+                  <span class="t-inst" [attr.data-inst]="rec.trade.instrument">
+                    {{ rec.trade.instrument }}
+                  </span>
+                  <span class="dt-dir">{{ rec.trade.direction }}</span>
+                  @if (rec.trade.reached_1_to_2) {
+                    <span class="dt-tag">1:2</span>
+                  }
+                  <span class="dt-pts">{{ rec.pointsText }} pts</span>
+                </div>
+                <div class="dt-metrics">
+                  <span
+                    >In <b>{{ rec.trade.entry_price }}</b></span
+                  >
+                  <span
+                    >SL <b>{{ rec.trade.stoploss }}</b></span
+                  >
+                  <span
+                    >Out <b>{{ rec.trade.exit_price }}</b></span
+                  >
+                  <span
+                    >R <b>{{ rec.riskR }}</b></span
+                  >
+                </div>
+              </div>
+            }
+          </div>
+        }
+
+        <p class="focus-hint">Say “next”, “previous”, a record number, another date, or “back”</p>
       </div>
     </div>
   }
