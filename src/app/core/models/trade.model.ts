@@ -135,3 +135,34 @@ export function createEmptyDraftTrade(): DraftTrade {
     outcome: null,
   };
 }
+
+export type FetcherDensity = 'comfort' | 'matrix' | 'beads';
+
+export interface TradeFilterState {
+  instrument: Instrument | null;
+  direction: TradeDirection | null;
+  outcome: TradeOutcome | null;
+  reached_1_to_2: boolean | null;
+  month: string | null;
+  limit: number | null;
+}
+
+export interface FetcherStats {
+  total: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  netPoints: number;
+  hit1to2: number;
+}
+
+export function createEmptyTradeFilter(): TradeFilterState {
+  return {
+    instrument: null,
+    direction: null,
+    outcome: null,
+    reached_1_to_2: null,
+    month: null,
+    limit: null,
+  };
+}

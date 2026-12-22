@@ -1,0 +1,128 @@
+<section
+  class="inspector-stage"
+  [class.is-focused]="focusedRecord() !== null"
+  aria-label="Voice-controlled trade record inspector"
+>
+  <!-- Slim Floating Telemetry Summary -->
+  <div class="inspector-summary">
+    <span class="sum-count">{{ state.fetcherStats().total }} Trades</span>
+    <span class="sum-sep">·</span>
+    <span class="sum-wr">{{ state.fetcherStats().winRate }}% WR</span>
+    <span class="sum-sep">·</span>
+    <span
+      class="sum-net"
+      [class.pos]="state.fetcherStats().netPoints >= 0"
+      [class.neg]="state.fetcherStats().netPoints < 0"
+    >
+      {{ netPointsText() }} pts
+    </span>
+
+    @for (tag of state.activeFilterTags(); track tag) {
+      <span class="filter-chip">{{ tag }}</span>
+    } @empty {
+      <span class="filter-chip muted">ALL · #1 LATEST</span>
+    }
+  </div>
+
+  <!-- Single-Screen Adaptive Liquid-Glass Grid -->
+  @if (state.isLoadingTrades()) {
+    <div class="empty-whisper">Loading journal records…</div>
+  } @else if (records().length === 0) {
+    <div class="empty-whisper">No trades match · say “show all” to reset</div>
+  } @else {
+    <div class="record-grid" [attr.data-density]="state.fetcherDensity()">
+      @for (rec of records(); track rec.trade.id) {
+        <article
+          class="record-node"
+          [attr.data-outcome]="rec.trade.outcome"
+          [class.has-runner]="rec.trade.reached_1_to_2"
+          [class.is-selected]="state.focusedSerial() === rec.serial"
+        >
+          @if (state.fetcherDensity() === 'beads') {
+            <span class="node-serial">#{{ rec.serial }}</span>
+          } @else if (state.fetcherDensity() === 'matrix') {
+            <div class="node-top">
+              <span class="node-serial">#{{ rec.serial }}</span>
+              <span class="node-inst">{{ rec.shortInst }}</span>
+            </div>
+            <span class="node-pts">{{ rec.pointsText }}</span>
+          } @else {
+            <div class="node-top">
+              <span class="node-serial">#{{ rec.serial }}</span>
+              <span class="node-inst">{{ rec.trade.instrument }} · {{ rec.trade.direction }}</span>
+            </div>
+            <div class="node-bottom">
+              <span class="node-date">{{ rec.shortDate }}</span>
+              <span class="node-pts">{{ rec.pointsText }}</span>
+            </div>
+          }
+
+          @if (rec.trade.reached_1_to_2) {
+            <span class="runner-pip" aria-label="1 to 2 achieved"></span>
+          }
+        </article>
+      }
+    </div>
+  }
+
+  <!-- Depth-of-Field Focused Record Inspection View -->
+  @if (focusedRecord(); as rec) {
+    <div class="focus-overlay" role="dialog" aria-label="Focused trade record details">
+      <div class="focus-card" [attr.data-outcome]="rec.trade.outcome">
+        <div class="focus-head">
+          <div class="focus-id">
+            <span class="focus-serial">#{{ rec.serial }}</span>
+            <span class="focus-meta">
+              {{ rec.trade.instrument }} · {{ rec.trade.direction }} · {{ rec.trade.day_of_week }}
+            </span>
+          </div>
+          <span class="focus-badge">{{ rec.pointsText }} pts · {{ rec.trade.outcome }}</span>
+        </div>
+
+        <dl class="focus-grid">
+          <div class="f-cell">
+            <dt>Date</dt>
+            <dd>{{ rec.trade.trade_date }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Instrument</dt>
+            <dd>{{ rec.trade.instrument }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Direction</dt>
+            <dd>{{ rec.trade.direction }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Entry</dt>
+            <dd>{{ rec.trade.entry_price }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Stoploss</dt>
+            <dd>{{ rec.trade.stoploss }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Exit</dt>
+            <dd>{{ rec.trade.exit_price }}</dd>
+          </div>
+          <div class="f-cell">
+            <dt>Risk (R)</dt>
+            <dd>{{ rec.riskR }} pts</dd>
+          </div>
+          <div class="f-cell">
+            <dt>1:2 Reached</dt>
+            <dd>{{ rec.trade.reached_1_to_2 ? 'Yes' : 'No' }}</dd>
+          </div>
+          <div class="f-cell accent">
+            <dt>Effective Points</dt>
+            <dd>{{ rec.pointsText }}</dd>
+          </div>
+        </dl>
+
+        <p class="focus-hint">
+          Record {{ rec.serial }} of {{ records().length }} · Say “next”, “previous”, another
+          number, or “back”
+        </p>
+      </div>
+    </div>
+  }
+</section>

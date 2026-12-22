@@ -10,13 +10,17 @@ import {
 import {
   AnalyticsPayload,
   createEmptyDraftTrade,
+  createEmptyTradeFilter,
   DraftTrade,
+  FetcherDensity,
+  FetcherStats,
   Instrument,
   LOGGER_STEPS,
   LoggerStepConfig,
   Trade,
   TradeDirection,
   TradeFieldName,
+  TradeFilterState,
   TradeOutcome,
 } from '../models/trade.model';
 import { VoiceService, VoiceUtterance } from './voice.service';
@@ -252,6 +256,27 @@ const EXIT_TO_IDLE_PATTERN =
 const SLEEP_MIC_PATTERN =
   /\b(go\s+to\s+sleep|mic\s+sleep|sleep\s+mode|put\s+(mic|microphone|orb|karma)\s+to\s+sleep)\b|^\s*(?:please\s+)?sleep\s*[.!?]*$/i;
 
+const FETCH_TRIGGER_PATTERN =
+  /\b(fetch|records?|inspector|history|journal|show\s+(my\s+)?trades?|all\s+trades?)\b/i;
+
+/** Captures spoken serial number cleanly in group 1 or group 2 */
+const FOCUS_RECORD_PATTERN =
+  /\b(?:focus(?:\s+on)?|open|inspect|details?(?:\s+of)?|view|check|select|zoom(?:\s+in)?(?:\s+on)?|show)\s+(?:(?:record|trade|entry)\s+)?(?:(?:number|no\.?|#)\s*)?([a-z0-9\s-]+)|\b(?:record|trade|number|no\.?)\s+(?:number\s+)?([a-z0-9\s-]+)\b/i;
+
+const UNFOCUS_RECORD_PATTERN =
+  /\b(unfocus|close\s+(record|trade|detail)|back\s+to\s+(all|list|grid|overview|records)|overview|show\s+all\s+records?)\b|^\s*(?:go\s+)?back\s*[.!?]*$/i;
+
+const NEXT_RECORD_PATTERN = /\b(next(\s+record|\s+trade|\s+one)?|forward)\b/i;
+const PREV_RECORD_PATTERN = /\b(previous|prev|prior|before|last\s+one)\b/i;
+
+const CLEAR_FILTER_PATTERN =
+  /\b(show\s+all|all\s+(trades|records|instruments)|clear\s+filter(s)?|reset(\s+filter(s)?)?|both|everything)\b/i;
+
+const LIMIT_PATTERN =
+  /\b(last|latest|recent|top)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|twenty[\s-]five|thirty|forty|fifty)\b/i;
+
+const ONE_TO_TWO_PATTERN = /\b(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two|runners?)\b/i;
+
 const WAIT_REPLIES = [
   'Sure, waiting.',
   'Sure, take your time.',
@@ -314,7 +339,82 @@ export class AgentStateService implements OnDestroy {
   readonly agentBubble = signal<string | null>(null);
   readonly pendingSearchQuery = signal<string | null>(null);
   readonly blockedSearchUrl = signal<string | null>(null);
+
   readonly fetchedTrades = signal<Trade[]>([]);
+  readonly isLoadingTrades = signal(false);
+  readonly fetcherFilter = signal<TradeFilterState>(createEmptyTradeFilter());
+  readonly focusedSerial = signal<number | null>(null);
+
+  readonly filteredTrades = computed<Trade[]>(() => {
+    const f = this.fetcherFilter();
+    let list = this.fetchedTrades();
+
+    if (f.instrument) list = list.filter((t) => t.instrument === f.instrument);
+    if (f.direction) list = list.filter((t) => t.direction === f.direction);
+    if (f.outcome) list = list.filter((t) => t.outcome === f.outcome);
+    if (f.reached_1_to_2 !== null) {
+      list = list.filter((t) => t.reached_1_to_2 === f.reached_1_to_2);
+    }
+    if (f.month) {
+      const target = f.month.toLowerCase();
+      list = list.filter((t) => (t.date_month ?? '').toLowerCase() === target);
+    }
+    if (f.limit !== null && f.limit > 0) {
+      list = list.slice(0, f.limit);
+    }
+
+    return list;
+  });
+
+  readonly fetcherDensity = computed<FetcherDensity>(() => {
+    const count = this.filteredTrades().length;
+    if (count > 60) return 'beads';
+    if (count > 24) return 'matrix';
+    return 'comfort';
+  });
+
+  readonly focusedTrade = computed<Trade | null>(() => {
+    const serial = this.focusedSerial();
+    if (serial === null) return null;
+    return this.filteredTrades()[serial - 1] ?? null;
+  });
+
+  readonly fetcherStats = computed<FetcherStats>(() => {
+    const list = this.filteredTrades();
+    const total = list.length;
+    let wins = 0;
+    let hit1to2 = 0;
+    let net = 0;
+
+    for (const t of list) {
+      if (t.outcome === 'WIN') wins++;
+      if (t.reached_1_to_2) hit1to2++;
+      net += t.effective_points;
+    }
+
+    return {
+      total,
+      wins,
+      losses: total - wins,
+      winRate: total > 0 ? Math.round((wins / total) * 1000) / 10 : 0,
+      netPoints: Math.round(net * 100) / 100,
+      hit1to2,
+    };
+  });
+
+  readonly activeFilterTags = computed<string[]>(() => {
+    const f = this.fetcherFilter();
+    const tags: string[] = [];
+    if (f.instrument) tags.push(f.instrument);
+    if (f.direction) tags.push(f.direction);
+    if (f.outcome) tags.push(f.outcome);
+    if (f.reached_1_to_2 === true) tags.push('1:2 HIT');
+    if (f.reached_1_to_2 === false) tags.push('NO 1:2');
+    if (f.month) tags.push(f.month);
+    if (f.limit) tags.push(`LAST ${f.limit}`);
+    return tags;
+  });
+
   readonly analytics = signal<AnalyticsPayload | null>(null);
   readonly taskLog = signal<TaskLogEntry[]>([]);
 
@@ -395,7 +495,7 @@ export class AgentStateService implements OnDestroy {
 
   wakeAndListen(): void {
     this.voice.unlock();
-    this.agentPrompt.set('Listening — say "log" to start a trade entry.');
+    this.agentPrompt.set('Listening — say "log" or "fetch".');
     this.resetIdleCheckInLadder();
   }
 
@@ -412,6 +512,7 @@ export class AgentStateService implements OnDestroy {
 
     this.activeSector.set(sector);
     this.activeField.set(null);
+    this.focusedSerial.set(null);
     this.isReviewing.set(false);
     this.isInterruptCorrection.set(false);
     this.isWaiting.set(false);
@@ -420,12 +521,14 @@ export class AgentStateService implements OnDestroy {
     this.isThinking.set(false);
 
     if (sector === 'idle') {
+      this.fetcherFilter.set(createEmptyTradeFilter());
       this.voice.setInterimFlushMs(950);
       this.agentPrompt.set('');
       this.resetIdleCheckInLadder();
     } else if (sector === 'fetcher') {
       this.clearCheckInTimers();
-      this.agentPrompt.set('Record Inspector ready. Say "go back" anytime to return.');
+      this.fetcherFilter.set(createEmptyTradeFilter());
+      void this.openFetcherSector();
     } else if (sector === 'analytics') {
       this.clearCheckInTimers();
       this.agentPrompt.set('Analytics Canvas ready. Say "go back" anytime to return.');
@@ -435,10 +538,15 @@ export class AgentStateService implements OnDestroy {
   startGuidedLogger(): void {
     this.dismissCheckIn();
     this.clearCheckInTimers();
+    this.focusedSerial.set(null);
     this.resetLoggerState();
     this.activeSector.set('logger');
     this.pushLog('step', 'Started guided trade logger');
     void this.promptNextMissingField();
+  }
+
+  unfocusRecord(): void {
+    this.focusedSerial.set(null);
   }
 
   interruptWithSpace(): void {
@@ -745,7 +853,7 @@ export class AgentStateService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Voice Routing & Guided Logger State Machine
+  // Voice Routing, Guided Logger & Voice-Only Fetcher State Machine
   // ---------------------------------------------------------------------------
 
   private async handleSpokenUtterance(utterance: VoiceUtterance): Promise<void> {
@@ -754,11 +862,13 @@ export class AgentStateService implements OnDestroy {
     const clean = utterance.primary.trim();
     if (!clean) return;
     const alts = utterance.alternatives.length ? utterance.alternatives : [clean];
+
     // 0. Explicit voice sleep -> mic & check-ins stay off until explicitly clicked
     if (this.anyAltMatches(alts, SLEEP_MIC_PATTERN)) {
       await this.sleepUntilClicked();
       return;
     }
+
     const wasCheckInActive = this.checkInVisible();
     this.dismissCheckIn();
 
@@ -773,9 +883,15 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // 2. Natural exit / return-to-idle (never fires if user has edit intent)
+    // 2. Natural exit / return-to-idle (plain "go back" while inspecting a record only unfocuses)
+    const isUnfocusInFetcher =
+      this.activeSector() === 'fetcher' &&
+      this.focusedSerial() !== null &&
+      this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN);
+
     if (
       this.activeSector() !== 'idle' &&
+      !isUnfocusInFetcher &&
       !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
       this.anyAltMatches(alts, EXIT_TO_IDLE_PATTERN)
     ) {
@@ -789,8 +905,8 @@ export class AgentStateService implements OnDestroy {
         this.startGuidedLogger();
         return;
       }
-      if (this.anyAltMatches(alts, /\b(fetch|records?|inspector)\b/i)) {
-        this.setSector('fetcher');
+      if (this.anyAltMatches(alts, FETCH_TRIGGER_PATTERN)) {
+        await this.openFetcherSector(alts);
         return;
       }
       if (this.anyAltMatches(alts, /\b(analytics?|stats?|equity|expectancy)\b/i)) {
@@ -812,12 +928,20 @@ export class AgentStateService implements OnDestroy {
     // 4. Active guided Logger flow
     if (this.activeSector() === 'logger') {
       await this.handleLoggerUtterance(clean, alts);
+      return;
+    }
+
+    // 5. Active voice-only Fetcher flow
+    if (this.activeSector() === 'fetcher') {
+      await this.handleFetcherUtterance(alts);
     }
   }
 
   private async returnToIdleByVoice(): Promise<void> {
     this.isThinking.set(false);
     this.isSubmitting.set(false);
+    this.focusedSerial.set(null);
+    this.fetcherFilter.set(createEmptyTradeFilter());
     this.resetLoggerState();
     this.agentBubble.set(null);
     this.pendingSearchQuery.set(null);
@@ -828,6 +952,353 @@ export class AgentStateService implements OnDestroy {
     await this.voice.speak('Back to idle.');
     this.resetIdleCheckInLadder();
   }
+
+  // ---------------------------------------------------------------------------
+  // Voice-Only Fetcher (Demo Assets + Local Logged Trades, Newest First)
+  // ---------------------------------------------------------------------------
+
+  private async openFetcherSector(initialAlts?: string[]): Promise<void> {
+    this.dismissCheckIn();
+    this.clearCheckInTimers();
+    this.activeSector.set('fetcher');
+    this.activeField.set(null);
+    this.isReviewing.set(false);
+    this.focusedSerial.set(null);
+    this.fetcherFilter.set(createEmptyTradeFilter());
+    this.voice.setInterimFlushMs(750);
+
+    await this.loadDemoAndLocalTrades();
+
+    if (initialAlts?.length) {
+      const parsed = this.extractFetcherFilterPatch(initialAlts);
+      if (parsed.hasChanges) {
+        this.fetcherFilter.set({ ...createEmptyTradeFilter(), ...parsed.patch });
+      }
+    }
+
+    await this.speakFetcherSummary();
+  }
+
+  private async loadDemoAndLocalTrades(): Promise<void> {
+    this.isLoadingTrades.set(true);
+    try {
+      const res = await fetch('/assets/demo-trades.json', { cache: 'no-cache' });
+      const demoTrades = res.ok ? ((await res.json()) as Trade[]) : [];
+      const localTrades = this.readLocalTradesAsRecords();
+
+      const merged = [...localTrades, ...demoTrades].sort((a, b) => {
+        const dateCmp = b.trade_date.localeCompare(a.trade_date);
+        return dateCmp !== 0 ? dateCmp : b.id - a.id;
+      });
+      this.fetchedTrades.set(merged);
+    } catch {
+      this.fetchedTrades.set(this.readLocalTradesAsRecords());
+      this.agentPrompt.set('Could not load /assets/demo-trades.json — check public/assets/.');
+    } finally {
+      this.isLoadingTrades.set(false);
+    }
+  }
+
+  private readLocalTradesAsRecords(): Trade[] {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOCAL_TRADES_STORAGE_KEY) ?? '[]') as Array<
+        DraftTrade & { saved_at?: string }
+      >;
+      return raw
+        .filter(
+          (d) =>
+            d.trade_date &&
+            d.instrument &&
+            d.direction &&
+            d.entry_price !== null &&
+            d.stoploss !== null &&
+            d.exit_price !== null &&
+            d.reached_1_to_2 !== null &&
+            d.effective_points !== null &&
+            d.outcome !== null,
+        )
+        .map((d, idx): Trade => {
+          const dt = new Date(`${d.trade_date!}T12:00:00`);
+          return {
+            id: 10000 + idx,
+            trade_date: d.trade_date!,
+            date_day: dt.getDate(),
+            date_month: dt.toLocaleString('en-US', { month: 'long' }),
+            day_of_week: dt.toLocaleString('en-US', { weekday: 'long' }),
+            instrument: d.instrument!,
+            direction: d.direction!,
+            entry_price: d.entry_price!,
+            stoploss: d.stoploss!,
+            exit_price: d.exit_price!,
+            reached_1_to_2: d.reached_1_to_2!,
+            effective_points: d.effective_points!,
+            outcome: d.outcome!,
+            created_at: d.saved_at,
+          };
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  private async handleFetcherUtterance(alts: string[]): Promise<void> {
+    const list = this.filteredTrades();
+
+    // 1. Unfocus back to all-records grid
+    if (this.focusedSerial() !== null && this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN)) {
+      this.focusedSerial.set(null);
+      await this.speakAndLog('Back to all records.');
+      return;
+    }
+
+    // 2. Step next / previous while inspecting a focused record
+    if (this.focusedSerial() !== null) {
+      if (this.anyAltMatches(alts, NEXT_RECORD_PATTERN)) {
+        const next = this.focusedSerial()! + 1;
+        if (next > list.length) {
+          await this.speakAndLog('Already on the last record.');
+          return;
+        }
+        await this.focusRecordBySerial(next);
+        return;
+      }
+      if (this.anyAltMatches(alts, PREV_RECORD_PATTERN)) {
+        const prev = this.focusedSerial()! - 1;
+        if (prev < 1) {
+          await this.speakAndLog('Already on record 1.');
+          return;
+        }
+        await this.focusRecordBySerial(prev);
+        return;
+      }
+    }
+
+    // 3. Clear / reset filters ("show all", "clear filters", "both")
+    if (this.anyAltMatches(alts, CLEAR_FILTER_PATTERN)) {
+      this.focusedSerial.set(null);
+      this.fetcherFilter.set(createEmptyTradeFilter());
+      await this.speakFetcherSummary();
+      return;
+    }
+
+    // 4. Focus a specific serial number ("focus on record 14", "record 3", "open 22")
+    const requestedSerial = this.extractFocusedSerialNumber(alts, list.length);
+    if (requestedSerial !== null) {
+      if (list.length === 0) {
+        await this.speakAndLog('No records match the current filter. Say show all to reset.');
+        return;
+      }
+      if (requestedSerial < 1 || requestedSerial > list.length) {
+        await this.speakAndLog(
+          `Only ${list.length} records on screen. Pick a number from 1 to ${list.length}.`,
+        );
+        return;
+      }
+      await this.focusRecordBySerial(requestedSerial);
+      return;
+    }
+
+    // 5. Apply one or more filters ("only Germany", "December wins", "last 12", "1 to 2")
+    const filterResult = this.extractFetcherFilterPatch(alts);
+    if (filterResult.hasChanges) {
+      this.focusedSerial.set(null);
+      this.fetcherFilter.update((curr) => ({ ...curr, ...filterResult.patch }));
+      await this.speakFetcherSummary();
+      return;
+    }
+
+    await this.speakAndLog(
+      this.focusedSerial() !== null
+        ? 'Say next, previous, another record number, or back.'
+        : 'Say focus on a record number, or filter by Germany, America, month, or wins.',
+    );
+  }
+
+  private async focusRecordBySerial(serial: number): Promise<void> {
+    this.focusedSerial.set(serial);
+    const trade = this.filteredTrades()[serial - 1];
+    if (!trade) return;
+
+    const ptsLabel =
+      trade.effective_points > 0 ? `plus ${trade.effective_points}` : `${trade.effective_points}`;
+    await this.speakAndLog(
+      `Record ${serial}. ${trade.date_month ?? ''} ${trade.date_day ?? ''}, ${trade.instrument} ${trade.direction.toLowerCase()}, ${ptsLabel} points, ${trade.outcome.toLowerCase()}.`,
+    );
+  }
+
+  private async speakFetcherSummary(): Promise<void> {
+    const s = this.fetcherStats();
+    const tags = this.activeFilterTags();
+    const scope = tags.length ? tags.join(', ') : 'all';
+
+    if (s.total === 0) {
+      await this.speakAndLog(`No trades match ${scope}. Say show all to reset.`);
+      return;
+    }
+
+    const netSpoken = s.netPoints >= 0 ? `plus ${s.netPoints}` : `${s.netPoints}`;
+    await this.speakAndLog(
+      `${s.total} ${scope === 'all' ? '' : scope + ' '}trades. ${s.winRate}% win rate, net ${netSpoken} points. Say focus on a record number to inspect.`,
+    );
+  }
+
+  private extractFocusedSerialNumber(alts: string[], totalCount: number): number | null {
+    for (const alt of alts) {
+      const lower = alt.toLowerCase().trim();
+
+      // Guard: filter phrases like "show last 12" or "show 1 to 2" should filter, not focus
+      if (LIMIT_PATTERN.test(lower) || ONE_TO_TWO_PATTERN.test(lower)) {
+        continue;
+      }
+
+      // Guard: "show US 30" / "show GER 40" should filter by instrument, not focus #30 / #40
+      if (this.parseInstrument(lower) !== null && !/\b(focus|record|number|no\.?)\b/.test(lower)) {
+        continue;
+      }
+
+      if (/\b(focus|open|show|inspect|record|trade)\b/.test(lower)) {
+        if (/\b(latest|most\s+recent|first)\b/.test(lower)) return 1;
+        if (/\b(oldest|last\s+record)\b/.test(lower) && totalCount > 0) return totalCount;
+      }
+
+      const m = lower.match(FOCUS_RECORD_PATTERN);
+      if (m) {
+        const rawNum = (m[1] ?? m[2] ?? '').trim();
+        const parsed = this.parseSpokenPositiveInt(rawNum);
+        if (parsed !== null) return parsed;
+      }
+
+      // Bare number while already inspecting a focused record ("14" or "twenty two")
+      if (this.focusedSerial() !== null) {
+        const bare = this.parseSpokenPositiveInt(lower);
+        if (bare !== null) return bare;
+      }
+    }
+    return null;
+  }
+
+  private extractFetcherFilterPatch(alts: string[]): {
+    hasChanges: boolean;
+    patch: Partial<TradeFilterState>;
+  } {
+    const patch: Partial<TradeFilterState> = {};
+
+    const inst = this.tryAlts(alts, (t) => this.parseInstrument(t));
+    if (inst) patch.instrument = inst;
+
+    const dir = this.tryAlts(alts, (t) => this.parseDirection(t));
+    if (dir) patch.direction = dir;
+
+    if (this.anyAltMatches(alts, /\b(wins?|winners?|winning|profitable)\b/i)) {
+      patch.outcome = 'WIN';
+    } else if (this.anyAltMatches(alts, /\b(loss(es)?|losers?|losing|red)\b/i)) {
+      patch.outcome = 'LOSS';
+    }
+
+    if (
+      this.anyAltMatches(
+        alts,
+        /\b(no|without|missed)\s+(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two)\b/i,
+      )
+    ) {
+      patch.reached_1_to_2 = false;
+    } else if (this.anyAltMatches(alts, ONE_TO_TWO_PATTERN)) {
+      patch.reached_1_to_2 = true;
+    }
+
+    const monthRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})\\b`, 'i');
+    for (const alt of alts) {
+      const mm = alt.toLowerCase().match(monthRe);
+      if (mm) {
+        patch.month = MONTH_MAP[mm[1]].name;
+        break;
+      }
+    }
+
+    for (const alt of alts) {
+      const lm = alt.toLowerCase().match(LIMIT_PATTERN);
+      if (lm) {
+        const n = this.parseSpokenPositiveInt(lm[2]);
+        if (n !== null && n > 0) {
+          patch.limit = n;
+          break;
+        }
+      }
+    }
+
+    return { hasChanges: Object.keys(patch).length > 0, patch };
+  }
+
+  private parseSpokenPositiveInt(text: string): number | null {
+    const clean = text
+      .toLowerCase()
+      .replace(/\b(number|no\.?|record|trade|please)\b/g, ' ')
+      .replace(/[.,!?#]+/g, ' ')
+      .trim();
+    if (!clean) return null;
+
+    const directDigits = clean.match(/\b(\d{1,4})\b/);
+    if (directDigits) {
+      const n = Number.parseInt(directDigits[1], 10);
+      return n > 0 ? n : null;
+    }
+
+    const homophoneMap: Record<string, number> = {
+      ...SPOKEN_DAY_WORDS,
+      won: 1,
+      to: 2,
+      too: 2,
+      for: 4,
+      fore: 4,
+      ate: 8,
+    };
+
+    if (homophoneMap[clean] !== undefined) {
+      return homophoneMap[clean];
+    }
+
+    const tensMap: Record<string, number> = {
+      twenty: 20,
+      thirty: 30,
+      forty: 40,
+      fifty: 50,
+      sixty: 60,
+      seventy: 70,
+      eighty: 80,
+      ninety: 90,
+    };
+    const onesMap: Record<string, number> = {
+      one: 1,
+      won: 1,
+      two: 2,
+      to: 2,
+      too: 2,
+      three: 3,
+      four: 4,
+      for: 4,
+      five: 5,
+      six: 6,
+      seven: 7,
+      eight: 8,
+      ate: 8,
+      nine: 9,
+    };
+
+    const parts = clean.split(/[\s-]+/).filter(Boolean);
+    if (parts.length === 2 && tensMap[parts[0]] && onesMap[parts[1]]) {
+      return tensMap[parts[0]] + onesMap[parts[1]];
+    }
+    if (parts.length === 1 && tensMap[parts[0]]) {
+      return tensMap[parts[0]];
+    }
+
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Guided Logger Handlers
+  // ---------------------------------------------------------------------------
 
   private async handleLoggerUtterance(transcript: string, alts: string[]): Promise<void> {
     this.pushLog('heard', transcript);
@@ -1032,7 +1503,6 @@ export class AgentStateService implements OnDestroy {
   // ---------------------------------------------------------------------------
 
   private async handleMidflowFieldChange(field: TradeFieldName, alts: string[]): Promise<void> {
-    // Outcome is auto-calculated from effective_points — redirect cleanly
     if (field === 'effective_points' || field === 'outcome') {
       await this.speakAndLog(
         'Effective points and outcome are calculated automatically from entry, stop loss, exit, and 1 is to 2.',
@@ -1448,7 +1918,7 @@ export class AgentStateService implements OnDestroy {
   /**
    * Unified effective points calculation:
    * - R = |entry - stoploss|
-   * - x = (exit - entry) for LONG, (entry - exit) for SHORT  [signed]
+   * - x = (exit - entry) for LONG, (entry - exit) for SHORT [signed]
    * - 1:2 achieved:     R + (x / 2)
    * - 1:2 not achieved: x
    */

@@ -3,11 +3,12 @@ import { AppOrbComponent } from './apporb/apporb';
 import { AgentStateService } from './core/services/agent-state.service';
 import { VoiceService } from './core/services/voice.service';
 import { LiveTradeFeedComponent } from './features/staging/live-trade-feed.component';
+import { RecordInspectorComponent } from './features/inspector/record-inspector.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [AppOrbComponent, LiveTradeFeedComponent],
+  imports: [AppOrbComponent, LiveTradeFeedComponent, RecordInspectorComponent],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -59,6 +60,10 @@ export class App {
   onEscapeClose(): void {
     if (this.state.pendingSearchQuery()) {
       this.state.dismissGoogleSearch();
+      return;
+    }
+    if (this.state.activeSector() === 'fetcher' && this.state.focusedSerial() !== null) {
+      this.state.unfocusRecord();
       return;
     }
     if (this.state.activeSector() !== 'idle') {
