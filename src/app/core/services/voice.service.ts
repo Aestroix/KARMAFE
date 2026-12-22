@@ -166,9 +166,9 @@ export class VoiceService implements OnDestroy {
   }
 
   /**
-   * Speaks text while pausing SpeechRecognition to prevent speaker echo.
-   * Yields briefly after cancel() to avoid Chrome cloud-TTS stalls, and falls back
-   * to a local voice if the cloud voice stalls > 1.5s before starting.
+   * Strict half-duplex speech: unconditionally kills the mic before TTS starts,
+   * blocks any late mic activation while speaking, and resumes listening after
+   * a 320ms speaker-echo cooldown once playback finishes.
    */
   speak(text: string): Promise<void> {
     const cleanText = text.trim();
@@ -182,18 +182,18 @@ export class VoiceService implements OnDestroy {
     }
 
     const didCancelPrior = this.cancelSpeechOnly();
+
+    // Lock speaking state BEFORE aborting the mic so any queued onstart/onend sees isSpeaking = true
+    this.isSpeaking.set(true);
     this.sessionEpoch++;
     this.clearRestartTimer();
     this.clearStartVerifyTimer();
     this.clearSilenceFlushTimer();
     this.pendingInterimAlts = [];
-
-    if (this.isListening() || this.isStarting) {
-      this.abortRecognitionQuietly();
-    }
     this.isStarting = false;
     this.isListening.set(false);
     this.interimTranscript.set('');
+    this.abortRecognitionQuietly();
 
     if (!this.preferredVoice) {
       this.selectBestVoice();
@@ -203,14 +203,12 @@ export class VoiceService implements OnDestroy {
 
     return new Promise<void>((resolve) => {
       this.activeSpeakResolver = resolve;
-      this.isSpeaking.set(true);
-
       this.playUtterance(
         cleanText,
         this.preferredVoice,
         mySpeakId,
         shouldResumeAfter,
-        didCancelPrior ? 35 : 0,
+        didCancelPrior ? 40 : 0,
       );
     });
   }
@@ -228,7 +226,7 @@ export class VoiceService implements OnDestroy {
 
     if (resumeMic && this.unlocked() && !this.isSleeping()) {
       this.keepListening = true;
-      this.scheduleRestart(120);
+      this.scheduleRestart(180);
     } else {
       this.keepListening = false;
       this.abortRecognitionQuietly();
@@ -237,7 +235,7 @@ export class VoiceService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // TTS Playback with Cloud-Stall Fallback & Watchdog
+  // TTS Playback (Single Locked Voice + Debounced onend Watchdog)
   // ---------------------------------------------------------------------------
 
   private playUtterance(
@@ -249,6 +247,7 @@ export class VoiceService implements OnDestroy {
   ): void {
     const launch = () => {
       if (mySpeakId !== this.speakEpoch) return;
+
       const synth = window.speechSynthesis;
       const utterance = new SpeechSynthesisUtterance(cleanText);
       this.activeUtterance = utterance;
@@ -264,8 +263,11 @@ export class VoiceService implements OnDestroy {
 
       let settled = false;
       let started = false;
+      let silentTicksAfterStart = 0;
       const launchedAt = Date.now();
-      const maxDurationMs = Math.max(5500, cleanText.length * 160);
+      let startedAt = 0;
+      const maxSpokenMs = Math.max(6000, cleanText.length * 180);
+      const maxPreStartMs = 5500;
 
       const finish = (forceCancelSynth = false) => {
         if (settled || mySpeakId !== this.speakEpoch) return;
@@ -286,7 +288,8 @@ export class VoiceService implements OnDestroy {
           done?.();
 
           if (shouldResumeAfter && this.keepListening && !this.isSleeping()) {
-            this.scheduleRestart(100);
+            // 320ms cooldown prevents trailing speaker audio from bleeding into the mic
+            this.scheduleRestart(320);
           }
         });
       };
@@ -294,22 +297,45 @@ export class VoiceService implements OnDestroy {
       utterance.onstart = () => {
         if (mySpeakId !== this.speakEpoch) return;
         started = true;
-        this.ngZone.run(() => this.isSpeaking.set(true));
+        startedAt = Date.now();
+        silentTicksAfterStart = 0;
+        this.ngZone.run(() => {
+          this.isSpeaking.set(true);
+          if (this.isListening() || this.isStarting) {
+            this.isStarting = false;
+            this.isListening.set(false);
+            this.abortRecognitionQuietly();
+          }
+        });
       };
       utterance.onend = () => finish(false);
       utterance.onerror = () => finish(false);
 
-      // Watchdog: recovers mic if Chrome drops utterance.onend without spawning a second voice
+      // Watchdog: requires 4 consecutive silent ticks (1.0s) after onstart so brief
+      // comma pauses in cloud TTS never prematurely flip the mic on mid-sentence.
       this.clearSpeakWatchdog();
       this.speakWatchdogTimer = setInterval(() => {
         if (settled || mySpeakId !== this.speakEpoch) {
           this.clearSpeakWatchdog();
           return;
         }
-        const elapsed = Date.now() - launchedAt;
-        if (started && !synth.speaking && !synth.pending) {
-          finish(false);
-        } else if (elapsed > maxDurationMs) {
+
+        const now = Date.now();
+        if (started) {
+          if (!synth.speaking && !synth.pending) {
+            silentTicksAfterStart++;
+            if (silentTicksAfterStart >= 4) {
+              finish(false);
+            }
+          } else {
+            silentTicksAfterStart = 0;
+          }
+
+          if (now - startedAt > maxSpokenMs) {
+            finish(true);
+          }
+        } else if (now - launchedAt > maxPreStartMs && !synth.speaking && !synth.pending) {
+          // Only bail out if Chrome never started speaking at all
           finish(true);
         }
       }, 250);
@@ -331,6 +357,7 @@ export class VoiceService implements OnDestroy {
   private cancelSpeechOnly(): boolean {
     this.speakEpoch++;
     this.clearSpeakTimers();
+
     const hadActiveUtterance = this.activeUtterance !== null;
     if (this.activeUtterance) {
       this.activeUtterance.onstart = null;
@@ -379,7 +406,7 @@ export class VoiceService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Self-Healing SpeechRecognition Lifecycle
+  // Self-Healing SpeechRecognition Lifecycle (Half-Duplex Guarded)
   // ---------------------------------------------------------------------------
 
   private initRecognitionSupport(): void {
@@ -409,6 +436,14 @@ export class VoiceService implements OnDestroy {
       this.ngZone.run(() => {
         this.clearStartVerifyTimer();
         this.isStarting = false;
+
+        // Hard gate: never allow mic to stay active if TTS started in the meantime
+        if (this.isSpeaking() || this.isSleeping() || !this.keepListening) {
+          this.isListening.set(false);
+          this.abortRecognitionQuietly();
+          return;
+        }
+
         this.consecutiveStartErrors = 0;
         this.isListening.set(true);
         this.lastError.set(null);
@@ -419,7 +454,17 @@ export class VoiceService implements OnDestroy {
       if (rec !== this.recognition) return;
       const capturedEpoch = this.sessionEpoch;
       this.ngZone.run(() => {
-        if (this.isSpeaking() || this.isSleeping() || capturedEpoch !== this.sessionEpoch) {
+        const synthBusy =
+          typeof window !== 'undefined' &&
+          'speechSynthesis' in window &&
+          window.speechSynthesis.speaking;
+
+        if (
+          this.isSpeaking() ||
+          synthBusy ||
+          this.isSleeping() ||
+          capturedEpoch !== this.sessionEpoch
+        ) {
           return;
         }
 
@@ -495,7 +540,7 @@ export class VoiceService implements OnDestroy {
         this.isListening.set(false);
 
         if (this.keepListening && !this.isSpeaking() && !this.isSleeping()) {
-          this.scheduleRestart(140);
+          this.scheduleRestart(180);
         }
       });
     };
@@ -531,18 +576,24 @@ export class VoiceService implements OnDestroy {
       console.log('[K.A.R.M.A. Heard (flushed)]', alts);
       this.finalTranscript$.next({ primary, alternatives: alts });
 
-      // 340ms grace window lets async handlers enter speak() cleanly without mic start/abort thrashing
+      // 420ms grace window lets async command handlers enter speak() before mic re-arms
       if (this.keepListening && !this.isSpeaking() && !this.isSleeping()) {
-        this.scheduleRestart(340);
+        this.scheduleRestart(420);
       }
     }, this.interimFlushMs);
   }
 
   private safeStartRecognition(): void {
+    const synthBusy =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      window.speechSynthesis.speaking;
+
     if (
       !this.recognitionCtor ||
       !this.keepListening ||
       this.isSpeaking() ||
+      synthBusy ||
       this.isSleeping() ||
       this.isListening() ||
       this.isStarting
@@ -558,14 +609,14 @@ export class VoiceService implements OnDestroy {
     try {
       this.recognition.start();
 
-      // If Chrome hangs silently on start() without firing onstart within 750ms,
+      // If Chrome hangs silently on start() without firing onstart within 800ms,
       // dispose the wedged recognizer and spin up a fresh instance.
       this.clearStartVerifyTimer();
       this.startVerifyTimer = setTimeout(() => {
         if (this.keepListening && !this.isSpeaking() && !this.isSleeping() && !this.isListening()) {
           this.rebuildRecognitionAndRestart();
         }
-      }, 750);
+      }, 800);
     } catch {
       this.isStarting = false;
       this.consecutiveStartErrors++;
@@ -588,7 +639,7 @@ export class VoiceService implements OnDestroy {
       this.recognition = this.createRecognitionInstance(this.recognitionCtor);
     }
     if (this.keepListening && !this.isSpeaking() && !this.isSleeping()) {
-      this.scheduleRestart(150);
+      this.scheduleRestart(160);
     }
   }
 
