@@ -41,10 +41,10 @@ export class App {
     this.ribbonAutoScroll = distanceFromBottom < 24;
   }
 
-  @HostListener('window:keydown.space', ['$event'])
-  onSpaceInterrupt(event: Event): void {
-    const kbEvent = event as KeyboardEvent;
-    if (kbEvent.repeat) return;
+  @HostListener('window:keydown', ['$event'])
+  onSpaceInterrupt(event: KeyboardEvent): void {
+    if (event.code !== 'Space' && event.key !== ' ') return;
+    if (event.repeat) return;
 
     const target = event.target as HTMLElement | null;
     if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
@@ -52,6 +52,7 @@ export class App {
     }
 
     event.preventDefault();
+    event.stopPropagation();
     target?.blur();
     this.state.interruptWithSpace();
   }

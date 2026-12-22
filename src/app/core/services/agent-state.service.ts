@@ -470,6 +470,7 @@ export class AgentStateService implements OnDestroy {
   private autoFilledFromSlHit = false;
   private lastWaitReplyIdx = -1;
   private logSeq = 0;
+  private actionEpoch = 0;
   private checkInLineIdx = 0;
   private tabHiddenAt: number | null = null;
 
@@ -505,12 +506,14 @@ export class AgentStateService implements OnDestroy {
   }
 
   setSector(sector: OrbSectorId): void {
+    this.actionEpoch++;
     this.dismissCheckIn();
     this.agentBubble.set(null);
     this.pendingSearchQuery.set(null);
     this.blockedSearchUrl.set(null);
 
     if (sector === 'logger') {
+      this.voice.cancelSpeech();
       this.startGuidedLogger();
       return;
     }
@@ -525,18 +528,22 @@ export class AgentStateService implements OnDestroy {
     this.pendingSlCheck.set(null);
     this.pendingDateMonthDay.set(null);
     this.isThinking.set(false);
+    this.isSubmitting.set(false);
 
     if (sector === 'idle') {
       this.fetcherFilter.set(createEmptyTradeFilter());
       this.voice.setInterimFlushMs(950);
+      this.voice.stopAll(this.voice.unlocked() && !this.voice.isSleeping());
       this.agentPrompt.set('');
       this.resetIdleCheckInLadder();
     } else if (sector === 'fetcher') {
       this.clearCheckInTimers();
+      this.voice.cancelSpeech();
       this.fetcherFilter.set(createEmptyTradeFilter());
       void this.openFetcherSector();
     } else if (sector === 'analytics') {
       this.clearCheckInTimers();
+      this.voice.stopAll(this.voice.unlocked() && !this.voice.isSleeping());
       this.agentPrompt.set('Analytics Canvas ready. Say "go back" anytime to return.');
     }
   }
@@ -558,7 +565,10 @@ export class AgentStateService implements OnDestroy {
   }
 
   interruptWithSpace(): void {
+    this.actionEpoch++;
     this.dismissCheckIn();
+
+    const shouldResumeMic = this.voice.unlocked() && !this.voice.isSleeping();
 
     if (this.activeSector() === 'logger') {
       this.previousDraftSnapshot = { ...this.draft() };
@@ -568,7 +578,7 @@ export class AgentStateService implements OnDestroy {
       this.pendingDateMonthDay.set(null);
       this.isInterruptCorrection.set(true);
       this.voice.setInterimFlushMs(950);
-      this.voice.stopAll(true);
+      this.voice.stopAll(shouldResumeMic);
 
       const lastFilled =
         this.lastUpdatedFields().find((f) => f !== 'effective_points' && f !== 'outcome') ?? null;
@@ -591,6 +601,7 @@ export class AgentStateService implements OnDestroy {
   }
 
   stopCurrentAction(): void {
+    this.actionEpoch++;
     this.dismissCheckIn();
     this.isThinking.set(false);
     this.isSubmitting.set(false);
@@ -599,7 +610,7 @@ export class AgentStateService implements OnDestroy {
     this.pendingSlCheck.set(null);
     this.pendingDateMonthDay.set(null);
     this.voice.setInterimFlushMs(950);
-    this.voice.stopAll(this.voice.unlocked());
+    this.voice.stopAll(this.voice.unlocked() && !this.voice.isSleeping());
 
     if (this.activeSector() === 'logger') {
       this.pushLog('interrupted', 'Stopped');
@@ -1058,34 +1069,15 @@ export class AgentStateService implements OnDestroy {
 
     if (dayTrades.length === 0) {
       this.focusedDate.set(null);
-      const unfilteredCount = this.fetchedTrades().filter((t) => t.trade_date === iso).length;
-      if (unfilteredCount > 0 && this.activeFilterTags().length > 0) {
-        await this.speakAndLog(
-          `No ${this.activeFilterTags().join(' ')} trades on ${spokenDate}. Say show all to clear filters.`,
-        );
-      } else {
-        await this.speakAndLog(`No trades on ${spokenDate}.`);
-      }
+      this.agentPrompt.set(`${spokenDate} → 0 trades`);
+      await this.voice.speak(`${spokenDate}, no trades.`);
       return;
     }
 
     this.focusedDate.set(iso);
-
-    if (dayTrades.length === 1) {
-      const t = dayTrades[0];
-      const pts = t.effective_points > 0 ? `plus ${t.effective_points}` : `${t.effective_points}`;
-      await this.speakAndLog(
-        `${spokenDate}. 1 trade: ${t.instrument} ${t.direction.toLowerCase()}, ${pts} points, ${t.outcome.toLowerCase()}.`,
-      );
-      return;
-    }
-
-    const net = Math.round(dayTrades.reduce((s, t) => s + t.effective_points, 0) * 100) / 100;
-    const netSpoken = net >= 0 ? `plus ${net}` : `${net}`;
-    const insts = dayTrades.map((t) => t.instrument).join(', ');
-    await this.speakAndLog(
-      `${spokenDate}. ${dayTrades.length} trades: ${insts}. Net ${netSpoken} points.`,
-    );
+    const countLabel = dayTrades.length === 1 ? '1 trade' : `${dayTrades.length} trades`;
+    this.agentPrompt.set(`${spokenDate} → ${countLabel}`);
+    await this.voice.speak(`${spokenDate}, ${countLabel}.`);
   }
 
   private async stepFocusedDate(delta: 1 | -1): Promise<void> {
@@ -1155,6 +1147,9 @@ export class AgentStateService implements OnDestroy {
     this.fetcherFilter.set(createEmptyTradeFilter());
     this.voice.setInterimFlushMs(750);
     await this.loadDemoAndLocalTrades();
+    const epoch = ++this.actionEpoch;
+    await this.loadDemoAndLocalTrades();
+    if (epoch !== this.actionEpoch || this.activeSector() !== 'fetcher') return;
     this.snapCalendarToLatestTrade();
 
     if (initialAlts?.length) {
@@ -1317,20 +1312,7 @@ export class AgentStateService implements OnDestroy {
   }
 
   private async speakFetcherSummary(): Promise<void> {
-    const s = this.fetcherStats();
-    const label = this.activeCalendarLabel();
-    const tags = this.activeFilterTags();
-    const scope = tags.length ? ` ${tags.join(', ')}` : '';
-
-    if (s.total === 0) {
-      await this.speakAndLog(`No${scope} trades in ${label}. Say previous month or show all.`);
-      return;
-    }
-
-    const netSpoken = s.netPoints >= 0 ? `plus ${s.netPoints}` : `${s.netPoints}`;
-    await this.speakAndLog(
-      `${label}: ${s.total}${scope} trades. ${s.winRate}% win rate, net ${netSpoken} points.`,
-    );
+    await this.speakAndLog(this.activeCalendarLabel());
   }
 
   private extractFocusedSerialNumber(alts: string[], totalCount: number): number | null {
@@ -1682,6 +1664,7 @@ export class AgentStateService implements OnDestroy {
   // ---------------------------------------------------------------------------
 
   private async handleMidflowFieldChange(field: TradeFieldName, alts: string[]): Promise<void> {
+    const epoch = this.actionEpoch;
     if (field === 'effective_points' || field === 'outcome') {
       await this.speakAndLog(
         'Effective points and outcome are calculated automatically from entry, stop loss, exit, and 1 is to 2.',
@@ -1699,6 +1682,7 @@ export class AgentStateService implements OnDestroy {
       if (dateRes.status === 'complete') {
         this.patchSingleField('trade_date', dateRes.iso);
         await this.speakAndLog(`Date updated to ${dateRes.iso}.`);
+        if (epoch !== this.actionEpoch) return;
         await this.resumeLoggerFlow();
         return;
       }
@@ -1976,6 +1960,7 @@ export class AgentStateService implements OnDestroy {
 
   private async executeReviewDecision(decision: LoggerReviewDecision): Promise<void> {
     this.isInterruptCorrection.set(false);
+    const epoch = this.actionEpoch;
 
     switch (decision.action) {
       case 'COMMIT':
@@ -2018,6 +2003,7 @@ export class AgentStateService implements OnDestroy {
             }
           }
           await this.speakAndLog(decision.spoken_reply || 'Updated.');
+          if (epoch !== this.actionEpoch) return;
           await this.resumeLoggerFlow();
           return;
         }

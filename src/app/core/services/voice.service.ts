@@ -86,6 +86,7 @@ export class VoiceService implements OnDestroy {
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private activeSpeakResolver: (() => void) | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
 
   private interimFlushMs = 950;
   private pendingInterimAlts: string[] = [];
@@ -188,7 +189,10 @@ export class VoiceService implements OnDestroy {
 
     this.cancelSpeechOnly();
 
-    const shouldResumeAfter = this.keepListening || this.unlocked();
+    const shouldResumeAfter = (this.keepListening || this.unlocked()) && !this.isSleeping();
+    if (shouldResumeAfter) {
+      this.keepListening = true;
+    }
     this.sessionEpoch++;
     this.clearRestartTimer();
     this.clearSilenceFlushTimer();
@@ -217,14 +221,16 @@ export class VoiceService implements OnDestroy {
       utterance.volume = 1.0;
 
       const finish = () => {
+        if (this.activeUtterance !== utterance) return;
+        this.activeUtterance = null;
         this.ngZone.run(() => {
           this.isSpeaking.set(false);
           const done = this.activeSpeakResolver;
           this.activeSpeakResolver = null;
           done?.();
 
-          if (shouldResumeAfter && this.keepListening) {
-            this.scheduleRestart(50);
+          if (shouldResumeAfter && this.keepListening && !this.isSleeping()) {
+            this.scheduleRestart(80);
           }
         });
       };
@@ -236,6 +242,9 @@ export class VoiceService implements OnDestroy {
       utterance.onerror = finish;
 
       this.isSpeaking.set(true);
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
       window.speechSynthesis.speak(utterance);
     });
   }
@@ -478,7 +487,16 @@ export class VoiceService implements OnDestroy {
   }
 
   private cancelSpeechOnly(): void {
+    if (this.activeUtterance) {
+      this.activeUtterance.onstart = null;
+      this.activeUtterance.onend = null;
+      this.activeUtterance.onerror = null;
+      this.activeUtterance = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (window.speechSynthesis.speaking) {
+        window.speechSynthesis.pause();
+      }
       window.speechSynthesis.cancel();
     }
     this.isSpeaking.set(false);
@@ -509,5 +527,10 @@ export class VoiceService implements OnDestroy {
       clearTimeout(this.silenceFlushTimer);
       this.silenceFlushTimer = null;
     }
+  }
+
+  /** Silences active TTS immediately without disabling mic auto-listen */
+  cancelSpeech(): void {
+    this.cancelSpeechOnly();
   }
 }
