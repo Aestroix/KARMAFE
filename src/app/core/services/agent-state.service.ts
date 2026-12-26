@@ -8,7 +8,13 @@ import {
   TaskLogKind,
 } from '../models/agent.model';
 import {
+  AnalyticsFilterState,
+  AnalyticsMetricQuery,
   AnalyticsPayload,
+  AnalyticsRange,
+  AnalyticsTileId,
+  computeTradeR,
+  createEmptyAnalyticsFilter,
   createEmptyDraftTrade,
   createEmptyTradeFilter,
   DraftTrade,
@@ -226,6 +232,22 @@ const FIELD_ALIASES: Array<{ field: TradeFieldName; pattern: RegExp }> = [
   { field: 'outcome', pattern: /\b(outcome|result|win|loss)\b/i },
 ];
 
+const ANALYTICS_TRIGGER_PATTERN =
+  /\b(analytics?|stats?|statistics?|performance|equity(\s+curve)?|expectancy|profit\s+factor|drawdown)\b/i;
+
+const ALL_TIME_PATTERN = /\b(all\s*time|overall|full\s+history|entire\s+history|all\s+data)\b/i;
+
+const ALL_INSTRUMENTS_PATTERN =
+  /\b(all\s+instruments?|all\s+three|all\s+indices|every\s+instrument|clear\s+instrument|reset\s+instrument)\b/i;
+
+const ROLLING_RANGE_PATTERN =
+  /\b(?:last|past)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|sixty|ninety)\s+(days?|weeks?|months?|years?)\b/i;
+
+const QUARTER_PATTERN = /\bq([1-4])(?:\s+(20\d{2}))?\b/i;
+
+const EXPAND_GRAPH_PATTERN =
+  /\b(expand|open|zoom|full|show)\s+(?:the\s+)?(graph|chart|curve|equity)\b/i;
+
 const LOG_TRIGGER_PATTERN =
   /\b(log(s|ged|ging)?|lock(s|ed|ing)?|blog|lawg)\b|\bnew\s+(trade|entry)\b/i;
 
@@ -263,7 +285,7 @@ const FOCUS_RECORD_PATTERN =
   /\b(?:focus(?:\s+on)?|open|inspect|details?(?:\s+of)?|view|check|select|zoom(?:\s+in)?(?:\s+on)?|show)\s+(?:(?:record|trade|entry)\s+)?(?:(?:number|no\.?|#)\s*)?([a-z0-9\s-]+)|\b(?:record|trade|number|no\.?)\s+(?:number\s+)?([a-z0-9\s-]+)\b/i;
 
 const UNFOCUS_RECORD_PATTERN =
-  /\b(unfocus|close\s+(record|trade|detail)|back\s+to\s+(all|list|grid|overview|records)|overview|show\s+all\s+records?)\b|^\s*(?:go\s+)?back\s*[.!?]*$/i;
+  /\b(unfocus|close\s+(record|trade|detail|graph|chart)|back\s+to\s+(all|list|grid|overview|records|tiles)|overview|show\s+all\s+records?)\b|^\s*(?:go\s+)?back\s*[.!?]*$/i;
 
 const NEXT_RECORD_PATTERN = /\b(next(\s+record|\s+trade|\s+one)?|forward)\b/i;
 const PREV_RECORD_PATTERN = /\b(previous|prev|prior|before|last\s+one)\b/i;
@@ -344,7 +366,6 @@ export class AgentStateService implements OnDestroy {
   readonly isLoadingTrades = signal(false);
   readonly fetcherFilter = signal<TradeFilterState>(createEmptyTradeFilter());
   readonly focusedSerial = signal<number | null>(null);
-
   readonly focusedDate = signal<string | null>(null);
   readonly isFetcherFocused = computed(
     () => this.focusedSerial() !== null || this.focusedDate() !== null,
@@ -421,6 +442,66 @@ export class AgentStateService implements OnDestroy {
   });
 
   readonly analytics = signal<AnalyticsPayload | null>(null);
+  readonly analyticsRange = signal<AnalyticsRange>({
+    startDate: null,
+    endDate: null,
+    label: 'Current Month',
+  });
+  readonly analyticsFilter = signal<AnalyticsFilterState>(createEmptyAnalyticsFilter());
+  readonly analyticsSpotlight = signal<AnalyticsTileId | null>(null);
+  readonly analyticsGraphExpanded = signal(false);
+
+  /** Full-history date bounds across the master cache (drives dynamic Chrono-Spine) */
+  readonly masterDateBounds = computed<{ minDate: string; maxDate: string }>(() => {
+    const all = this.fetchedTrades();
+    if (all.length === 0) {
+      const today = this.toLocalIsoDate(new Date());
+      return { minDate: today, maxDate: today };
+    }
+    // fetchedTrades is sorted newest-first
+    return {
+      minDate: all[all.length - 1].trade_date,
+      maxDate: all[0].trade_date,
+    };
+  });
+
+  /** Chronological trades inside the focused period (all 3 instruments) */
+  readonly analyticsWindowTrades = computed<Trade[]>(() => {
+    const { startDate, endDate } = this.analyticsRange();
+    return this.fetchedTrades()
+      .filter((t) => {
+        if (startDate && t.trade_date < startDate) return false;
+        if (endDate && t.trade_date > endDate) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const cmp = a.trade_date.localeCompare(b.trade_date);
+        return cmp !== 0 ? cmp : a.id - b.id;
+      });
+  });
+
+  /** Fully filtered chronological trades feeding the 6 Liquid Glass tiles */
+  readonly analyticsTrades = computed<Trade[]>(() => {
+    const f = this.analyticsFilter();
+    let list = this.analyticsWindowTrades();
+    if (f.instrument) list = list.filter((t) => t.instrument === f.instrument);
+    if (f.direction) list = list.filter((t) => t.direction === f.direction);
+    if (f.reached_1_to_2 !== null) {
+      list = list.filter((t) => t.reached_1_to_2 === f.reached_1_to_2);
+    }
+    return list;
+  });
+
+  readonly analyticsActiveTags = computed<string[]>(() => {
+    const f = this.analyticsFilter();
+    const tags: string[] = [];
+    if (f.instrument) tags.push(f.instrument);
+    if (f.direction) tags.push(f.direction);
+    if (f.reached_1_to_2 === true) tags.push('1:2 HIT');
+    if (f.reached_1_to_2 === false) tags.push('NO 1:2');
+    return tags;
+  });
+
   readonly taskLog = signal<TaskLogEntry[]>([]);
 
   readonly checkInMessage = signal<string | null>(null);
@@ -473,9 +554,11 @@ export class AgentStateService implements OnDestroy {
   private actionEpoch = 0;
   private checkInLineIdx = 0;
   private tabHiddenAt: number | null = null;
+  private masterLoaded = false;
 
   private transcriptSub: Subscription;
   private flashTimer: ReturnType<typeof setTimeout> | null = null;
+  private spotlightTimer: ReturnType<typeof setTimeout> | null = null;
   private idleCheckInTimer: ReturnType<typeof setTimeout> | null = null;
   private checkInHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private tabReturnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -496,12 +579,13 @@ export class AgentStateService implements OnDestroy {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
     if (this.flashTimer) clearTimeout(this.flashTimer);
+    if (this.spotlightTimer) clearTimeout(this.spotlightTimer);
     this.clearCheckInTimers();
   }
 
   wakeAndListen(): void {
     this.voice.unlock();
-    this.agentPrompt.set('Listening — say "log" or "fetch".');
+    this.agentPrompt.set('Listening — say "log", "fetch", or "analytics".');
     this.resetIdleCheckInLadder();
   }
 
@@ -511,6 +595,8 @@ export class AgentStateService implements OnDestroy {
     this.agentBubble.set(null);
     this.pendingSearchQuery.set(null);
     this.blockedSearchUrl.set(null);
+    this.analyticsGraphExpanded.set(false);
+    this.analyticsSpotlight.set(null);
 
     if (sector === 'logger') {
       this.voice.cancelSpeech();
@@ -543,8 +629,9 @@ export class AgentStateService implements OnDestroy {
       void this.openFetcherSector();
     } else if (sector === 'analytics') {
       this.clearCheckInTimers();
-      this.voice.stopAll(this.voice.unlocked() && !this.voice.isSleeping());
-      this.agentPrompt.set('Analytics Canvas ready. Say "go back" anytime to return.');
+      this.voice.cancelSpeech();
+      this.analyticsFilter.set(createEmptyAnalyticsFilter());
+      void this.openAnalyticsSector();
     }
   }
 
@@ -553,6 +640,8 @@ export class AgentStateService implements OnDestroy {
     this.clearCheckInTimers();
     this.focusedSerial.set(null);
     this.focusedDate.set(null);
+    this.analyticsGraphExpanded.set(false);
+    this.analyticsSpotlight.set(null);
     this.resetLoggerState();
     this.activeSector.set('logger');
     this.pushLog('step', 'Started guided trade logger');
@@ -648,6 +737,7 @@ export class AgentStateService implements OnDestroy {
 
     await this.delay(650);
     this.saveDraftLocally(committed);
+    this.masterLoaded = false;
 
     this.isSubmitting.set(false);
     this.pushLog(
@@ -872,7 +962,7 @@ export class AgentStateService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Voice Routing, Guided Logger & Voice-Only Fetcher State Machine
+  // Voice Routing State Machine (Idle, Logger, Fetcher, Analytics)
   // ---------------------------------------------------------------------------
 
   private async handleSpokenUtterance(utterance: VoiceUtterance): Promise<void> {
@@ -902,15 +992,21 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
-    // 2. Natural exit / return-to-idle (plain "go back" while inspecting a record only unfocuses)
+    // 2. Natural exit / return-to-idle (plain "back" unfocuses Fetcher cards or closes expanded graph first)
     const isUnfocusInFetcher =
       this.activeSector() === 'fetcher' &&
       this.isFetcherFocused() &&
       this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN);
 
+    const isCloseExpandedGraph =
+      this.activeSector() === 'analytics' &&
+      this.analyticsGraphExpanded() &&
+      this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN);
+
     if (
       this.activeSector() !== 'idle' &&
       !isUnfocusInFetcher &&
+      !isCloseExpandedGraph &&
       !this.anyAltMatches(alts, MIDFLOW_EDIT_INTENT_PATTERN) &&
       this.anyAltMatches(alts, EXIT_TO_IDLE_PATTERN)
     ) {
@@ -924,16 +1020,16 @@ export class AgentStateService implements OnDestroy {
         this.startGuidedLogger();
         return;
       }
+      if (this.anyAltMatches(alts, ANALYTICS_TRIGGER_PATTERN)) {
+        await this.openAnalyticsSector(alts);
+        return;
+      }
       if (
         this.anyAltMatches(alts, FETCH_TRIGGER_PATTERN) ||
         (this.anyAltMatches(alts, /\b(focus|open|show|inspect)\b/i) &&
           this.extractTargetDateFromAlts(alts) !== null)
       ) {
         await this.openFetcherSector(alts);
-        return;
-      }
-      if (this.anyAltMatches(alts, /\b(analytics?|stats?|equity|expectancy)\b/i)) {
-        this.setSector('analytics');
         return;
       }
       if (
@@ -957,6 +1053,12 @@ export class AgentStateService implements OnDestroy {
     // 5. Active voice-only Fetcher flow
     if (this.activeSector() === 'fetcher') {
       await this.handleFetcherUtterance(alts);
+      return;
+    }
+
+    // 6. Active voice-only Analytics flow
+    if (this.activeSector() === 'analytics') {
+      await this.handleAnalyticsUtterance(alts);
     }
   }
 
@@ -965,6 +1067,8 @@ export class AgentStateService implements OnDestroy {
     this.isSubmitting.set(false);
     this.focusedSerial.set(null);
     this.focusedDate.set(null);
+    this.analyticsGraphExpanded.set(false);
+    this.analyticsSpotlight.set(null);
     this.fetcherFilter.set(createEmptyTradeFilter());
     this.resetLoggerState();
     this.agentBubble.set(null);
@@ -978,10 +1082,607 @@ export class AgentStateService implements OnDestroy {
   }
 
   // ---------------------------------------------------------------------------
-  // Voice-Only Fetcher (Demo Assets + Local Logged Trades, Newest First)
+  // Voice-Only R-Based Analytics (Focused Period, Spotlighting & Master Cache)
   // ---------------------------------------------------------------------------
 
-  private async loadDemoAndLocalTrades(): Promise<void> {
+  selectAnalyticsInstrument(inst: Instrument | null): void {
+    const next = this.analyticsFilter().instrument === inst ? null : inst;
+    this.analyticsFilter.update((curr) => ({ ...curr, instrument: next }));
+  }
+
+  setAnalyticsGraphExpanded(open: boolean): void {
+    this.analyticsGraphExpanded.set(open);
+  }
+
+  spotlightAnalyticsTile(tile: AnalyticsTileId, durationMs = 3600): void {
+    this.analyticsSpotlight.set(tile);
+    if (this.spotlightTimer) clearTimeout(this.spotlightTimer);
+    this.spotlightTimer = setTimeout(() => this.analyticsSpotlight.set(null), durationMs);
+  }
+
+  private async openAnalyticsSector(initialAlts?: string[]): Promise<void> {
+    this.dismissCheckIn();
+    this.clearCheckInTimers();
+    this.activeSector.set('analytics');
+    this.activeField.set(null);
+    this.isReviewing.set(false);
+    this.focusedSerial.set(null);
+    this.focusedDate.set(null);
+    this.analyticsGraphExpanded.set(false);
+    this.analyticsSpotlight.set(null);
+    this.analyticsFilter.set(createEmptyAnalyticsFilter());
+    this.voice.setInterimFlushMs(750);
+
+    const epoch = ++this.actionEpoch;
+    await this.loadDemoAndLocalTrades();
+    if (epoch !== this.actionEpoch || this.activeSector() !== 'analytics') return;
+
+    // Default landing view: Current Month (snapped to latest available trade month)
+    this.analyticsRange.set(this.buildCurrentMonthRange());
+
+    if (initialAlts?.length) {
+      const rangePick = this.extractAnalyticsRangeFromAlts(initialAlts);
+      if (rangePick) this.analyticsRange.set(rangePick);
+
+      const filterPatch = this.extractAnalyticsFilterPatch(initialAlts);
+      if (filterPatch.hasChanges) {
+        this.analyticsFilter.update((curr) => ({ ...curr, ...filterPatch.patch }));
+      }
+
+      const directQuery = this.extractAnalyticsMetricQuery(initialAlts);
+      if (directQuery) {
+        await this.answerAnalyticsMetricQuery(directQuery, filterPatch.patch.instrument ?? null);
+        return;
+      }
+    }
+
+    await this.speakAnalyticsSummary();
+  }
+
+  private async handleAnalyticsUtterance(alts: string[]): Promise<void> {
+    // 1. Close expanded graph on "back" / "close"
+    if (this.analyticsGraphExpanded() && this.anyAltMatches(alts, UNFOCUS_RECORD_PATTERN)) {
+      this.analyticsGraphExpanded.set(false);
+      await this.speakAndLog('Back to tiles.');
+      return;
+    }
+
+    // 2. Open expanded graph
+    if (this.anyAltMatches(alts, EXPAND_GRAPH_PATTERN)) {
+      this.analyticsGraphExpanded.set(true);
+      await this.speakAndLog('Expanded cumulative curve.');
+      return;
+    }
+
+    // 3. Cross-sector jump to Fetcher
+    if (this.anyAltMatches(alts, FETCH_TRIGGER_PATTERN)) {
+      await this.openFetcherSector(alts);
+      return;
+    }
+
+    // 4. Reset period back to current month ("reset period")
+    if (this.anyAltMatches(alts, /\b(reset|clear)\s+(?:focused\s+)?(period|range|dates?)\b/i)) {
+      this.analyticsRange.set(this.buildCurrentMonthRange());
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    // 5. Clear instrument filter only ("all instruments")
+    if (this.anyAltMatches(alts, ALL_INSTRUMENTS_PATTERN)) {
+      this.analyticsFilter.update((curr) => ({ ...curr, instrument: null }));
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    // 6. All Time range
+    if (this.anyAltMatches(alts, ALL_TIME_PATTERN)) {
+      this.analyticsRange.set({ startDate: null, endDate: null, label: 'All Time' });
+      const patch = this.extractAnalyticsFilterPatch(alts);
+      if (patch.hasChanges) {
+        this.analyticsFilter.update((curr) => ({ ...curr, ...patch.patch }));
+      }
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    // 7. Clear filters while keeping focused period ("show all", "clear filters")
+    if (this.anyAltMatches(alts, CLEAR_FILTER_PATTERN)) {
+      this.analyticsFilter.set(createEmptyAnalyticsFilter());
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    // 8. Step next / previous month
+    if (this.anyAltMatches(alts, NEXT_MONTH_PATTERN)) {
+      this.analyticsRange.set(this.shiftAnalyticsMonth(1));
+      await this.speakAnalyticsSummary();
+      return;
+    }
+    if (this.anyAltMatches(alts, PREV_MONTH_PATTERN)) {
+      this.analyticsRange.set(this.shiftAnalyticsMonth(-1));
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    // 9. Apply range / filter updates AND/OR answer a direct metric question with tile spotlight
+    const rangePick = this.extractAnalyticsRangeFromAlts(alts);
+    const filterPatch = this.extractAnalyticsFilterPatch(alts);
+    const metricQuery = this.extractAnalyticsMetricQuery(alts);
+
+    if (rangePick) {
+      this.analyticsRange.set(rangePick);
+    }
+
+    if (metricQuery) {
+      if (filterPatch.hasChanges) {
+        this.analyticsFilter.update((curr) => ({ ...curr, ...filterPatch.patch }));
+      }
+      await this.answerAnalyticsMetricQuery(
+        metricQuery,
+        filterPatch.patch.instrument ?? this.analyticsFilter().instrument,
+      );
+      return;
+    }
+
+    if (rangePick || filterPatch.hasChanges) {
+      if (filterPatch.hasChanges) {
+        this.analyticsFilter.update((curr) => ({ ...curr, ...filterPatch.patch }));
+      }
+      await this.speakAnalyticsSummary();
+      return;
+    }
+
+    await this.speakAndLog(
+      'Ask for any metric, switch instruments, or say between two dates to focus a period.',
+    );
+  }
+
+  /** Deterministic metric readback + tile spotlight (called locally now or by Gemini Flash later) */
+  async answerAnalyticsMetricQuery(
+    metric: AnalyticsMetricQuery,
+    scopedInstrument: Instrument | null = this.analyticsFilter().instrument,
+  ): Promise<void> {
+    const f = this.analyticsFilter();
+    const base = this.analyticsWindowTrades();
+    let list = scopedInstrument ? base.filter((t) => t.instrument === scopedInstrument) : base;
+    if (f.direction) list = list.filter((t) => t.direction === f.direction);
+    if (metric !== 'runners' && f.reached_1_to_2 !== null) {
+      list = list.filter((t) => t.reached_1_to_2 === f.reached_1_to_2);
+    }
+    const scope = scopedInstrument ?? 'All instruments';
+
+    if (list.length === 0) {
+      this.agentPrompt.set(`${scope} → 0 trades`);
+      await this.voice.speak(`No trades for ${scope} in ${this.analyticsRange().label}.`);
+      return;
+    }
+
+    const rs = list.map((t) => computeTradeR(t));
+    const wins = rs.filter((r) => r > 0);
+    const losses = rs.filter((r) => r <= 0);
+    const grossWin = wins.reduce((s, r) => s + r, 0);
+    const grossLoss = losses.reduce((s, r) => s + Math.abs(r), 0);
+    const netR = Math.round((grossWin - grossLoss) * 100) / 100;
+    const netPts = Math.round(list.reduce((s, t) => s + t.effective_points, 0) * 100) / 100;
+    const wr = Math.round((wins.length / list.length) * 1000) / 10;
+
+    switch (metric) {
+      case 'avg_risk': {
+        this.spotlightAnalyticsTile('activity');
+        const avgRisk =
+          Math.round(
+            (list.reduce((s, t) => s + Math.abs(t.entry_price - t.stoploss), 0) / list.length) * 10,
+          ) / 10;
+        const msg = `${scope} average risk: ${avgRisk} points across ${list.length} trades.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'runners': {
+        this.spotlightAnalyticsTile('runners');
+        const hits = list.filter((t) => t.reached_1_to_2).length;
+        const pct = Math.round((hits / list.length) * 1000) / 10;
+        const msg = `${scope}: ${hits} of ${list.length} trades hit 1 to 2, ${pct} percent.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'winrate': {
+        this.spotlightAnalyticsTile('winrate');
+        const msg = `${scope} win rate: ${wr} percent. ${wins.length} wins, ${losses.length} losses.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'pf': {
+        this.spotlightAnalyticsTile('pf');
+        const pf = grossLoss > 0 ? (grossWin / grossLoss).toFixed(2) : 'infinite';
+        const msg = `${scope} profit factor: ${pf}.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'rr': {
+        this.spotlightAnalyticsTile('rr');
+        const avgW = wins.length ? grossWin / wins.length : 0;
+        const avgL = losses.length ? grossLoss / losses.length : 0;
+        const rr = avgL > 0 ? (avgW / avgL).toFixed(2) : avgW.toFixed(2);
+        const msg = `${scope} average realized R to R: ${rr}.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'session_tempo': {
+        this.spotlightAnalyticsTile('dials');
+        const parts = (['NIFTY50', 'GER40', 'US30'] as const).map((inst) => {
+          const sub = base.filter((t) => t.instrument === inst);
+          const days = new Set(sub.map((t) => t.trade_date)).size;
+          const avg = days > 0 ? Math.round(sub.length / days) : 0;
+          return `${inst}: ${avg}`;
+        });
+        const msg = `Average trades per session — ${parts.join(', ')}.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'activity': {
+        this.spotlightAnalyticsTile('activity');
+        const days = new Set(list.map((t) => t.trade_date)).size;
+        const msg = `${scope}: ${list.length} trades across ${days} trading days. ${wins.length} wins, ${losses.length} losses.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+        return;
+      }
+      case 'net':
+      default: {
+        this.spotlightAnalyticsTile('net');
+        const rSpoken =
+          netR >= 0 ? `plus ${netR.toFixed(1)} R` : `minus ${Math.abs(netR).toFixed(1)} R`;
+        const ptsExtra = scopedInstrument
+          ? `, ${netPts >= 0 ? 'plus' : 'minus'} ${Math.abs(netPts)} points`
+          : '';
+        const msg = `${scope} net return: ${rSpoken}${ptsExtra}.`;
+        this.agentPrompt.set(msg);
+        await this.voice.speak(msg);
+      }
+    }
+  }
+
+  private extractAnalyticsMetricQuery(alts: string[]): AnalyticsMetricQuery | null {
+    for (const alt of alts) {
+      const lower = alt.toLowerCase();
+      if (/\b(average|avg|mean)?\s*risk\b|\bstop\s*loss\s+size\b/.test(lower)) return 'avg_risk';
+      if (
+        /\b(how\s+many|count|number|hit\s+rate|percent).*(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two|runners?)\b|\b(1\s*(is\s*to|isto|to|:)\s*2|runners?)\s+(hits?|count|rate)\b/.test(
+          lower,
+        )
+      ) {
+        return 'runners';
+      }
+      if (/\b(win\s*rate|expectancy)\b/.test(lower)) return 'winrate';
+      if (/\bprofit\s*factor\b/.test(lower)) return 'pf';
+      if (
+        /\b(realized|realised|average|avg)?\s*(r\s*(?:to|:)\s*r|risk\s*(?:to|:)\s*reward)\b/.test(
+          lower,
+        )
+      ) {
+        return 'rr';
+      }
+      if (
+        /\b(trades?\s+per\s+(day|session)|session\s+(tempo|average)|daily\s+trades?)\b/.test(lower)
+      ) {
+        return 'session_tempo';
+      }
+      if (
+        /\b(how\s+many\s+(trades?|wins?|losses?)|trading\s+activity|total\s+trades?)\b/.test(lower)
+      ) {
+        return 'activity';
+      }
+      if (
+        /\b(net\s+(return|points?|r|p\s*&?\s*l)|cumulative\s+(points?|r)|how\s+much\s+did\s+i\s+make)\b/.test(
+          lower,
+        )
+      ) {
+        return 'net';
+      }
+    }
+    return null;
+  }
+
+  private async speakAnalyticsSummary(): Promise<void> {
+    const trades = this.analyticsTrades();
+    const label = this.analyticsRange().label;
+    const inst = this.analyticsFilter().instrument;
+    const scope = inst ? `${inst}, ${label}` : label;
+
+    if (trades.length === 0) {
+      this.agentPrompt.set(`${scope} → 0 trades`);
+      await this.voice.speak(`${scope}, no trades.`);
+      return;
+    }
+
+    const netR = Math.round(trades.reduce((s, t) => s + computeTradeR(t), 0) * 100) / 100;
+    const netText = `${netR >= 0 ? '+' : ''}${netR.toFixed(2)}R`;
+    const netSpoken =
+      netR >= 0 ? `plus ${netR.toFixed(1)} R` : `minus ${Math.abs(netR).toFixed(1)} R`;
+
+    this.agentPrompt.set(`${scope} → ${netText} (${trades.length}T)`);
+    await this.voice.speak(`${scope}. ${netSpoken}.`);
+  }
+
+  private extractAnalyticsFilterPatch(alts: string[]): {
+    hasChanges: boolean;
+    patch: Partial<AnalyticsFilterState>;
+  } {
+    const patch: Partial<AnalyticsFilterState> = {};
+
+    const inst = this.tryAlts(alts, (t) => this.parseInstrument(t));
+    if (inst) patch.instrument = inst;
+
+    const dir = this.tryAlts(alts, (t) => this.parseDirection(t));
+    if (dir) patch.direction = dir;
+
+    const isRunnerQuestion = this.anyAltMatches(alts, /\b(how\s+many|hit\s+rate|count|percent)\b/i);
+    if (!isRunnerQuestion) {
+      if (
+        this.anyAltMatches(
+          alts,
+          /\b(no|without|missed)\s+(1\s*(is\s*to|isto|to|:)\s*2|one\s*(is\s*)?to\s*two)\b/i,
+        )
+      ) {
+        patch.reached_1_to_2 = false;
+      } else if (this.anyAltMatches(alts, ONE_TO_TWO_PATTERN)) {
+        patch.reached_1_to_2 = true;
+      }
+    }
+
+    return { hasChanges: Object.keys(patch).length > 0, patch };
+  }
+
+  private getAnalyticsAnchorDate(): Date {
+    const latest = this.fetchedTrades()[0]?.trade_date;
+    return latest ? new Date(`${latest}T12:00:00`) : new Date();
+  }
+
+  private buildCurrentMonthRange(): AnalyticsRange {
+    const anchor = this.getAnalyticsAnchorDate();
+    return this.buildMonthRange(anchor.getFullYear(), anchor.getMonth() + 1);
+  }
+
+  private buildMonthRange(year: number, month: number): AnalyticsRange {
+    const start = new Date(year, month - 1, 1);
+    const end = new Date(year, month, 0);
+    return {
+      startDate: this.toLocalIsoDate(start),
+      endDate: this.toLocalIsoDate(end),
+      label: start.toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+    };
+  }
+
+  private shiftAnalyticsMonth(delta: number): AnalyticsRange {
+    const currentStart = this.analyticsRange().startDate;
+    const base = currentStart
+      ? new Date(`${currentStart}T12:00:00`)
+      : this.getAnalyticsAnchorDate();
+    const shifted = new Date(base.getFullYear(), base.getMonth() + delta, 1);
+    return this.buildMonthRange(shifted.getFullYear(), shifted.getMonth() + 1);
+  }
+
+  private extractAnalyticsRangeFromAlts(alts: string[]): AnalyticsRange | null {
+    const anchor = this.getAnalyticsAnchorDate();
+    const anchorYear = anchor.getFullYear();
+
+    for (const alt of alts) {
+      const lower = alt.toLowerCase().trim();
+
+      // 0. "between X and Y" (sticky focused period)
+      const between = lower.match(
+        /\bbetween\s+(.+?)\s+and\s+(.+?)(?:\s+(?:as|for|in|on|what|how)\b|$)/,
+      );
+      if (between) {
+        const left = this.resolveRangeEndpoint(between[1], anchorYear, 'start');
+        const right = this.resolveRangeEndpoint(between[2], anchorYear, 'end');
+        if (left && right) {
+          const [s, e] = left.iso <= right.iso ? [left, right] : [right, left];
+          return { startDate: s.iso, endDate: e.iso, label: `${s.label} – ${e.label}` };
+        }
+      }
+
+      // 1. Relative shortcuts: this month / this year / last year / this week / last week
+      if (/\b(this\s+month|current\s+month)\b/.test(lower)) {
+        return this.buildCurrentMonthRange();
+      }
+      if (/\b(this\s+year|current\s+year|ytd|year\s+to\s+date)\b/.test(lower)) {
+        return {
+          startDate: `${anchorYear}-01-01`,
+          endDate: `${anchorYear}-12-31`,
+          label: `${anchorYear}`,
+        };
+      }
+      if (/\b(last\s+year|previous\s+year)\b/.test(lower)) {
+        const y = anchorYear - 1;
+        return { startDate: `${y}-01-01`, endDate: `${y}-12-31`, label: `${y}` };
+      }
+      if (/\bthis\s+week\b/.test(lower)) {
+        const dow = (anchor.getDay() + 6) % 7;
+        const mon = new Date(anchor);
+        mon.setDate(mon.getDate() - dow);
+        const fri = new Date(mon);
+        fri.setDate(fri.getDate() + 4);
+        return {
+          startDate: this.toLocalIsoDate(mon),
+          endDate: this.toLocalIsoDate(fri),
+          label: 'This Week',
+        };
+      }
+      if (/\blast\s+week\b/.test(lower)) {
+        const dow = (anchor.getDay() + 6) % 7;
+        const mon = new Date(anchor);
+        mon.setDate(mon.getDate() - dow - 7);
+        const fri = new Date(mon);
+        fri.setDate(fri.getDate() + 4);
+        return {
+          startDate: this.toLocalIsoDate(mon),
+          endDate: this.toLocalIsoDate(fri),
+          label: 'Last Week',
+        };
+      }
+
+      // 2. Rolling duration ("last 7 days", "last 3 months", "past 2 years")
+      const roll = lower.match(ROLLING_RANGE_PATTERN);
+      if (roll) {
+        const qty = this.parseSpokenPositiveInt(roll[1]);
+        const unit = roll[2].toLowerCase();
+        if (qty && qty > 0) {
+          const end = new Date(anchor);
+          const start = new Date(anchor);
+          let unitLabel = '';
+          if (unit.startsWith('day')) {
+            start.setDate(start.getDate() - (qty - 1));
+            unitLabel = qty === 1 ? 'Day' : 'Days';
+          } else if (unit.startsWith('week')) {
+            start.setDate(start.getDate() - qty * 7 + 1);
+            unitLabel = qty === 1 ? 'Week' : 'Weeks';
+          } else if (unit.startsWith('month')) {
+            start.setMonth(start.getMonth() - qty);
+            start.setDate(start.getDate() + 1);
+            unitLabel = qty === 1 ? 'Month' : 'Months';
+          } else {
+            start.setFullYear(start.getFullYear() - qty);
+            start.setDate(start.getDate() + 1);
+            unitLabel = qty === 1 ? 'Year' : 'Years';
+          }
+          return {
+            startDate: this.toLocalIsoDate(start),
+            endDate: this.toLocalIsoDate(end),
+            label: `Last ${qty} ${unitLabel}`,
+          };
+        }
+      }
+
+      // 3. Explicit year-to-year range ("2025 to 2026")
+      const yrRange = lower.match(/\b(20\d{2})\s+(?:to|through|until|-)\s+(20\d{2})\b/);
+      if (yrRange) {
+        const y1 = Math.min(+yrRange[1], +yrRange[2]);
+        const y2 = Math.max(+yrRange[1], +yrRange[2]);
+        return { startDate: `${y1}-01-01`, endDate: `${y2}-12-31`, label: `${y1} – ${y2}` };
+      }
+
+      // 4. Quarter ("Q1", "Q4 2025")
+      const qMatch = lower.match(QUARTER_PATTERN);
+      if (qMatch) {
+        const q = Number.parseInt(qMatch[1], 10);
+        const y = qMatch[2] ? Number.parseInt(qMatch[2], 10) : anchorYear;
+        const startM = (q - 1) * 3 + 1;
+        const endM = startM + 2;
+        return {
+          startDate: this.toLocalIsoDate(new Date(y, startM - 1, 1)),
+          endDate: this.toLocalIsoDate(new Date(y, endM, 0)),
+          label: `Q${q} ${y}`,
+        };
+      }
+
+      // 5. Custom "from X to Y" or "Month to Month" range
+      const span = lower.match(/\b(?:from\s+)?(.+?)\s+(?:to|through|until)\s+(.+)$/);
+      if (span && !ONE_TO_TWO_PATTERN.test(lower)) {
+        const left = this.resolveRangeEndpoint(span[1], anchorYear, 'start');
+        const right = this.resolveRangeEndpoint(span[2], anchorYear, 'end');
+        if (left && right) {
+          const [s, e] = left.iso <= right.iso ? [left, right] : [right, left];
+          return { startDate: s.iso, endDate: e.iso, label: `${s.label} – ${e.label}` };
+        }
+      }
+
+      // 6. Single day ("today", "yesterday", "December 18", "15th October 2025")
+      const parsedDay = this.parseDateInput(lower);
+      if (parsedDay.status === 'complete') {
+        const dt = new Date(`${parsedDay.iso}T12:00:00`);
+        return {
+          startDate: parsedDay.iso,
+          endDate: parsedDay.iso,
+          label: dt.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+        };
+      }
+      if (parsedDay.status === 'needs_year') {
+        const iso = this.buildValidIsoDate(anchorYear, parsedDay.month, parsedDay.day);
+        if (iso) {
+          const dt = new Date(`${iso}T12:00:00`);
+          return {
+            startDate: iso,
+            endDate: iso,
+            label: dt.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+          };
+        }
+      }
+
+      // 7. Single month with optional year ("November", "March 2025")
+      const monthRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})(?:\\s+(20\\d{2}))?\\b`, 'i');
+      const mm = lower.match(monthRe);
+      if (mm) {
+        const info = MONTH_MAP[mm[1].toLowerCase()];
+        const yr = mm[2] ? Number.parseInt(mm[2], 10) : anchorYear;
+        return this.buildMonthRange(yr, info.num);
+      }
+
+      // 8. Standalone 4-digit year ("2025", "2026")
+      const singleYr = lower.match(/\b(20\d{2})\b/);
+      if (singleYr) {
+        const y = Number.parseInt(singleYr[1], 10);
+        return { startDate: `${y}-01-01`, endDate: `${y}-12-31`, label: `${y}` };
+      }
+    }
+
+    return null;
+  }
+
+  private resolveRangeEndpoint(
+    raw: string,
+    defaultYear: number,
+    edge: 'start' | 'end',
+  ): { iso: string; label: string } | null {
+    const clean = raw.trim();
+    const d = this.parseDateInput(clean);
+    if (d.status === 'complete') {
+      const dt = new Date(`${d.iso}T12:00:00`);
+      return {
+        iso: d.iso,
+        label: dt.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+      };
+    }
+    if (d.status === 'needs_year') {
+      const iso = this.buildValidIsoDate(defaultYear, d.month, d.day);
+      if (!iso) return null;
+      const dt = new Date(`${iso}T12:00:00`);
+      return {
+        iso,
+        label: dt.toLocaleString('en-US', { day: 'numeric', month: 'short' }),
+      };
+    }
+
+    const monthRe = new RegExp(`\\b(${MONTH_NAMES_REGEX})(?:\\s+(20\\d{2}))?\\b`, 'i');
+    const mm = clean.match(monthRe);
+    if (mm) {
+      const info = MONTH_MAP[mm[1].toLowerCase()];
+      const y = mm[2] ? Number.parseInt(mm[2], 10) : defaultYear;
+      const dt = edge === 'start' ? new Date(y, info.num - 1, 1) : new Date(y, info.num, 0);
+      return {
+        iso: this.toLocalIsoDate(dt),
+        label: `${info.name.slice(0, 3)} ${y}`,
+      };
+    }
+
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice-Only Fetcher (Consolidated Master Cache + Local Logged Trades)
+  // ---------------------------------------------------------------------------
+
+  private async loadDemoAndLocalTrades(force = false): Promise<void> {
+    if (this.masterLoaded && !force && this.fetchedTrades().length > 0) {
+      return;
+    }
+
     this.isLoadingTrades.set(true);
     try {
       const res = await fetch('/assets/demo-trades.json', { cache: 'no-cache' });
@@ -993,6 +1694,7 @@ export class AgentStateService implements OnDestroy {
         return dateCmp !== 0 ? dateCmp : b.id - a.id;
       });
       this.fetchedTrades.set(merged);
+      this.masterLoaded = true;
     } catch {
       this.fetchedTrades.set(this.readLocalTradesAsRecords());
       this.agentPrompt.set('Could not load /assets/demo-trades.json — check public/assets/.');
@@ -1056,6 +1758,7 @@ export class AgentStateService implements OnDestroy {
       `Record ${serial}. ${trade.date_month ?? ''} ${trade.date_day ?? ''}, ${trade.instrument} ${trade.direction.toLowerCase()}, ${ptsLabel} points, ${trade.outcome.toLowerCase()}.`,
     );
   }
+
   private async focusDateByIso(iso: string): Promise<void> {
     const [y, m] = iso.split('-').map(Number);
     if (y && m) {
@@ -1144,12 +1847,15 @@ export class AgentStateService implements OnDestroy {
     this.isReviewing.set(false);
     this.focusedSerial.set(null);
     this.focusedDate.set(null);
+    this.analyticsGraphExpanded.set(false);
+    this.analyticsSpotlight.set(null);
     this.fetcherFilter.set(createEmptyTradeFilter());
     this.voice.setInterimFlushMs(750);
-    await this.loadDemoAndLocalTrades();
+
     const epoch = ++this.actionEpoch;
     await this.loadDemoAndLocalTrades();
     if (epoch !== this.actionEpoch || this.activeSector() !== 'fetcher') return;
+
     this.snapCalendarToLatestTrade();
 
     if (initialAlts?.length) {
@@ -1705,6 +2411,7 @@ export class AgentStateService implements OnDestroy {
           await this.speakAndLog(
             `${FIELD_LABELS[field]} updated to ${this.formatValue(parsed.value)}.`,
           );
+          if (epoch !== this.actionEpoch) return;
           await this.resumeLoggerFlow();
         }
         return;

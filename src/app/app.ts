@@ -4,11 +4,17 @@ import { AgentStateService } from './core/services/agent-state.service';
 import { VoiceService } from './core/services/voice.service';
 import { LiveTradeFeedComponent } from './features/staging/live-trade-feed.component';
 import { RecordInspectorComponent } from './features/inspector/record-inspector.component';
+import { AnalyticsCanvasComponent } from './features/analytics/analytics-canvas.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [AppOrbComponent, LiveTradeFeedComponent, RecordInspectorComponent],
+  imports: [
+    AppOrbComponent,
+    LiveTradeFeedComponent,
+    RecordInspectorComponent,
+    AnalyticsCanvasComponent,
+  ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -65,6 +71,10 @@ export class App {
     }
     if (this.state.activeSector() === 'fetcher' && this.state.isFetcherFocused()) {
       this.state.unfocusRecord();
+      return;
+    }
+    if (this.state.activeSector() === 'analytics' && this.state.analyticsGraphExpanded()) {
+      this.state.setAnalyticsGraphExpanded(false);
       return;
     }
     if (this.state.activeSector() !== 'idle') {

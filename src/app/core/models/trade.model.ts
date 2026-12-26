@@ -164,3 +164,35 @@ export function createEmptyTradeFilter(): TradeFilterState {
     limit: null,
   };
 }
+
+export interface AnalyticsRange {
+  startDate: string | null; // YYYY-MM-DD, null = All Time
+  endDate: string | null;
+  label: string;
+}
+
+export interface AnalyticsFilterState {
+  instrument: Instrument | null;
+  direction: TradeDirection | null;
+  reached_1_to_2: boolean | null;
+}
+
+export type AnalyticsTileId = 'net' | 'rr' | 'winrate' | 'pf' | 'runners' | 'activity' | 'dials';
+
+export type AnalyticsMetricQuery =
+  'net' | 'rr' | 'winrate' | 'pf' | 'runners' | 'avg_risk' | 'activity' | 'session_tempo';
+
+export function createEmptyAnalyticsFilter(): AnalyticsFilterState {
+  return {
+    instrument: null,
+    direction: null,
+    reached_1_to_2: null,
+  };
+}
+
+/** Signed R-multiple for any trade: effective_points / |entry - stoploss| */
+export function computeTradeR(trade: Trade): number {
+  const risk = Math.abs(trade.entry_price - trade.stoploss);
+  if (risk <= 0) return 0;
+  return Math.round((trade.effective_points / risk) * 100) / 100;
+}

@@ -1,0 +1,321 @@
+<section
+  class="an-stage"
+  [class.is-expanded]="state.analyticsGraphExpanded()"
+  aria-label="Voice-controlled R-multiple trading analytics"
+>
+  <!-- Top Capsule: Focused Period + Daylight Arc Session Dials -->
+  <header class="an-top glass-rim" [class.lit]="isLit('dials')">
+    <div class="period-meta">
+      <span class="period-dot" [class.neg]="metrics().netR < 0"></span>
+      <h2 class="period-lbl">{{ state.analyticsRange().label }}</h2>
+      @for (tag of state.analyticsActiveTags(); track tag) {
+        <span class="chip active">{{ tag }}</span>
+      }
+    </div>
+
+    <div class="daylight-arc" role="group" aria-label="Average trades per session by instrument">
+      @for (dial of sessionDials(); track dial.instrument) {
+        <button
+          type="button"
+          class="dial-node"
+          [attr.data-inst]="dial.instrument"
+          [class.active]="state.analyticsFilter().instrument === dial.instrument"
+          [class.dim]="
+            state.analyticsFilter().instrument !== null &&
+            state.analyticsFilter().instrument !== dial.instrument
+          "
+          (click)="state.selectAnalyticsInstrument(dial.instrument)"
+          [title]="
+            dial.instrument +
+            ': ' +
+            dial.avgPerSession +
+            ' trades/session (' +
+            dial.activeDays +
+            'd)'
+          "
+        >
+          <span class="dial-ring">
+            <svg viewBox="0 0 40 40" aria-hidden="true">
+              <circle cx="20" cy="20" r="16" class="ring-bg" />
+              <circle
+                cx="20"
+                cy="20"
+                r="16"
+                class="ring-fg"
+                [style.stroke-dashoffset]="dial.ringOffset"
+              />
+            </svg>
+            <strong class="dial-num">{{ dial.avgPerSession }}</strong>
+          </span>
+          <span class="dial-txt">
+            <b>{{ dial.short }}</b>
+            <small>{{ dial.session }} · {{ dial.activeDays }}d</small>
+          </span>
+        </button>
+      }
+    </div>
+  </header>
+
+  <!-- Main Workspace: 80px Dynamic Chrono-Spine (Left) + 3x2 Liquid Glass Tiles (Right) -->
+  <div class="an-body">
+    <!-- Zero-Overlap Dynamic Chrono-Spine (Newest at Top, Quarter-Floor Zoom) -->
+    <aside class="spine glass-rim" aria-label="Dynamic timeline range indicator">
+      <span class="sp-frame">{{ chronoSpine().frameLabel }}</span>
+
+      <div class="sp-axis">
+        <div class="sp-ticks">
+          @for (
+            tk of chronoSpine().ticks;
+            track tk.label + '-' + tk.pct + '-' + (tk.edge ? 'e' : 't')
+          ) {
+            <span
+              class="sp-tk"
+              [class.major]="tk.major"
+              [class.edge]="tk.edge"
+              [style.--pos.%]="tk.pct"
+            >
+              {{ tk.label }}
+            </span>
+          }
+        </div>
+
+        <div class="sp-rail">
+          <div
+            class="sp-lens"
+            [class.neg]="!chronoSpine().positive"
+            [class.point]="chronoSpine().isPoint"
+            [style.--pos.%]="chronoSpine().lensTopPct"
+            [style.--span.%]="chronoSpine().lensHeightPct"
+          ></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 6 Liquid Glass Ratio-Gradient Tiles -->
+    <div class="tiles-grid">
+      <!-- Tile 1: Net Captured + Miniature Sparkline -->
+      <article
+        class="tile glass-rim"
+        [class.lit]="isLit('net')"
+        [class.dim]="isDim('net')"
+        (click)="state.setAnalyticsGraphExpanded(true)"
+      >
+        <div class="t-head">
+          <span>Net Captured</span>
+          @if (state.analyticsFilter().instrument) {
+            <span
+              class="t-sub"
+              [class.pos]="metrics().netPts >= 0"
+              [class.neg]="metrics().netPts < 0"
+            >
+              {{ metrics().netPts > 0 ? '+' : '' }}{{ metrics().netPts }} pts
+            </span>
+          } @else {
+            <span class="t-sub">R-Multiple</span>
+          }
+        </div>
+        <strong class="t-hero" [class.pos]="metrics().netR > 0" [class.neg]="metrics().netR < 0">
+          {{ fmtR(metrics().netR) }}
+        </strong>
+        @if (sparkline().line) {
+          <svg
+            class="mini-spark"
+            viewBox="0 0 320 56"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="spPos" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#48f5b2" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="#48f5b2" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="spNeg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ff7a8b" stop-opacity="0.32" />
+                <stop offset="100%" stop-color="#ff7a8b" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <path
+              [attr.d]="sparkline().area"
+              [attr.fill]="metrics().netR >= 0 ? 'url(#spPos)' : 'url(#spNeg)'"
+            />
+            <path [attr.d]="sparkline().line" class="sp-line" [class.neg]="metrics().netR < 0" />
+          </svg>
+        }
+      </article>
+
+      <!-- Tile 2: Average Realized R:R -->
+      <article
+        class="tile glass-rim"
+        [style.background]="tileGradient('rr')"
+        [class.lit]="isLit('rr')"
+        [class.dim]="isDim('rr')"
+      >
+        <div class="t-head">
+          <span>Avg Realized R:R</span>
+          <span class="t-sub">Target 2.0</span>
+        </div>
+        <strong class="t-hero">{{ metrics().realizedRR.toFixed(2) }}</strong>
+        <div class="rr-track">
+          <div class="rr-fill" [style.width.%]="metrics().rrPct"></div>
+          <span class="rr-target" style="left: 40%" title="2R Target"></span>
+        </div>
+        <div class="rr-scale">
+          <span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5+</span>
+        </div>
+      </article>
+
+      <!-- Tile 3: Win Rate & Expectancy -->
+      <article
+        class="tile glass-rim"
+        [style.background]="tileGradient('winrate')"
+        [class.lit]="isLit('winrate')"
+        [class.dim]="isDim('winrate')"
+      >
+        <div class="t-head">
+          <span>Win Rate</span>
+          <span
+            class="t-sub"
+            [class.pos]="metrics().expectancyR > 0"
+            [class.neg]="metrics().expectancyR < 0"
+          >
+            Exp {{ fmtR(metrics().expectancyR) }}
+          </span>
+        </div>
+        <strong class="t-hero">{{ metrics().winRate }}%</strong>
+        <div class="wl-pills">
+          <span class="wl w"
+            ><b>{{ metrics().wins }}</b> W</span
+          >
+          <span class="wl l"
+            ><b>{{ metrics().losses }}</b> L</span
+          >
+        </div>
+      </article>
+
+      <!-- Tile 4: Profit Factor -->
+      <article
+        class="tile glass-rim"
+        [style.background]="tileGradient('pf')"
+        [class.lit]="isLit('pf')"
+        [class.dim]="isDim('pf')"
+      >
+        <div class="t-head">
+          <span>Profit Factor</span>
+          <span class="t-sub">Gross R Share</span>
+        </div>
+        <div class="pf-gauge">
+          <svg viewBox="0 0 120 68" aria-hidden="true">
+            <path d="M10,60 A50,50 0 0,1 110,60" class="pf-loss" />
+            <path
+              d="M10,60 A50,50 0 0,1 110,60"
+              class="pf-win"
+              [style.stroke-dashoffset]="metrics().pfArcOffset"
+            />
+          </svg>
+          <strong class="pf-val">{{ metrics().pfText }}</strong>
+        </div>
+      </article>
+
+      <!-- Tile 5: 1:2 Achieved -->
+      <article
+        class="tile glass-rim"
+        [style.background]="tileGradient('runners')"
+        [class.lit]="isLit('runners')"
+        [class.dim]="isDim('runners')"
+      >
+        <div class="t-head">
+          <span>1:2 Achieved</span>
+          <span class="t-sub cyan">{{ metrics().hit1to2Pct }}%</span>
+        </div>
+        <strong class="t-hero cyan">
+          {{ metrics().hits1to2 }}<small class="t-denom"> / {{ metrics().total }}</small>
+        </strong>
+        <div class="run-bar">
+          <div class="run-fill" [style.width.%]="metrics().hit1to2Pct"></div>
+        </div>
+        <div class="run-meta">
+          <span
+            >1:2 Avg <b class="pos">{{ fmtR(metrics().runnerAvgR) }}</b></span
+          >
+          <span
+            >Other <b class="neg">{{ fmtR(metrics().nonRunnerAvgR) }}</b></span
+          >
+        </div>
+      </article>
+
+      <!-- Tile 6: Activity & Risk -->
+      <article
+        class="tile glass-rim"
+        [class.lit]="isLit('activity')"
+        [class.dim]="isDim('activity')"
+      >
+        <div class="t-head">
+          <span>Activity &amp; Risk</span>
+          <span class="t-sub">{{ metrics().tradingDays }} Days</span>
+        </div>
+        <dl class="act-list">
+          <div>
+            <dt>Total Trades</dt>
+            <dd>{{ metrics().total }}</dd>
+          </div>
+          <div>
+            <dt>Wins / Losses</dt>
+            <dd>
+              <b class="pos">{{ metrics().wins }}</b> / <b class="neg">{{ metrics().losses }}</b>
+            </dd>
+          </div>
+          <div>
+            <dt>Avg Risk</dt>
+            <dd>{{ metrics().avgRiskPts }} pts</dd>
+          </div>
+          <div>
+            <dt>Max Drawdown</dt>
+            <dd class="neg">{{ fmtR(metrics().maxDdR) }}</dd>
+          </div>
+        </dl>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- Depth-of-Field Expanded Cumulative R Curve ("expand graph" / click Tile 1) -->
+@if (state.analyticsGraphExpanded()) {
+  <div class="graph-modal" role="dialog" aria-label="Expanded cumulative R equity curve">
+    <div class="graph-card glass-rim">
+      <div class="g-head">
+        <div>
+          <strong>Cumulative Equity (R)</strong>
+          <span>{{ state.analyticsRange().label }} · {{ fmtR(metrics().netR) }}</span>
+        </div>
+        <button type="button" class="g-close" (click)="state.setAnalyticsGraphExpanded(false)">
+          Close
+        </button>
+      </div>
+      <div class="g-svg-wrap">
+        <svg viewBox="0 0 760 210" preserveAspectRatio="none">
+          <line
+            x1="12"
+            [attr.y1]="sparkline().zeroY"
+            x2="748"
+            [attr.y2]="sparkline().zeroY"
+            class="g-zero"
+          />
+          <path [attr.d]="sparkline().bigDd" class="g-dd" />
+          <path
+            [attr.d]="sparkline().bigArea"
+            [attr.fill]="metrics().netR >= 0 ? 'rgba(72,245,178,0.16)' : 'rgba(255,122,139,0.16)'"
+          />
+          <path [attr.d]="sparkline().bigLine" class="sp-line" [class.neg]="metrics().netR < 0" />
+          <circle
+            [attr.cx]="sparkline().endX"
+            [attr.cy]="sparkline().endY"
+            r="4"
+            class="g-dot"
+            [class.neg]="metrics().netR < 0"
+          />
+        </svg>
+      </div>
+      <p class="g-hint">Say “back” or press Esc to return to tiles</p>
+    </div>
+  </div>
+}

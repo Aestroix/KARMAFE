@@ -72,15 +72,7 @@
       }
 
       @if (state.activeSector() === 'analytics') {
-        <aside class="floating-card overlay-panel glass-panel">
-          <div class="panel-header">
-            <h2>Analytics Canvas</h2>
-            <button type="button" class="close-btn" (click)="state.setSector('idle')">Close</button>
-          </div>
-          <p class="panel-note">
-            Equity curve, win rate, expectancy, and profit factor render here.
-          </p>
-        </aside>
+        <app-analytics-canvas />
       }
     </section>
   }
